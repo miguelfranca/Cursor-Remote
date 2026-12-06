@@ -1020,6 +1020,7 @@ function browserClient() {
   let selectedChangePath = null;
   let expandedGaps = new Set();
   let changeDiffScroll = 0;
+  let lastPendingHtml = "";
 
   const overlays = {
     drawer: { panel: "drawer", scrim: "drawer-scrim", trigger: "menu-open" },
@@ -1266,7 +1267,12 @@ function browserClient() {
       </article>`
     ).join("") || '<p class="empty">No skills available.</p>';
 
-    $("pending").innerHTML = composingNew ? "" : pendingMarkup(next);
+    // Keep the same DOM while a permission is up; rewriting the <pre> cancels touch scroll.
+    const pendingHtml = composingNew ? "" : pendingMarkup(next);
+    if (pendingHtml !== lastPendingHtml) {
+      lastPendingHtml = pendingHtml;
+      $("pending").innerHTML = pendingHtml;
+    }
 
     const count = next.changes.length;
     const countLabel = count === 1 ? "1 open" : count > 1 ? `${count} open` : "";
