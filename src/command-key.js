@@ -133,7 +133,11 @@ export function activityLabel(tool) {
   if (kind === "edit") return file ? `Editing ${file}` : title || "Editing";
   if (kind === "move") return file ? `Moving ${file}` : title || "Moving";
   if (kind === "search") return title || "Searching";
-  if (kind === "execute" || command) return shortCommand(command || title || "command");
+  if (kind === "execute" || command) {
+    const description = String(raw.description || raw.commandDescription || "").replace(/\s+/g, " ").trim();
+    if (description) return description;
+    return shortCommand(command || title || "command");
+  }
   if (kind === "think") return "Thinking";
   if (kind === "fetch") return title || "Fetching";
   if (kind === "switch_mode") return title || "Switching mode";

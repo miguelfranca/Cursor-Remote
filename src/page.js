@@ -445,6 +445,137 @@ export function clientPage() {
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .work-log {
+      align-self: stretch;
+      width: 100%;
+      min-width: 0;
+      display: grid;
+      gap: 0.15rem;
+    }
+    .work-step, .work-group, .work-child {
+      width: 100%;
+      min-width: 0;
+      color: #d4d4d4;
+      font-size: 0.9rem;
+    }
+    .work-step button, .work-group > button, .work-child button {
+      display: flex;
+      align-items: baseline;
+      gap: 0.45rem;
+      width: 100%;
+      min-width: 0;
+      min-height: 0;
+      padding: 0.28rem 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      color: inherit;
+      text-align: left;
+      font: inherit;
+    }
+    .work-step span, .work-group span, .work-child span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .work-step > div, .work-child > div {
+      padding: 0.28rem 0;
+    }
+    .work-group > button {
+      color: #ececec;
+      font-weight: 600;
+    }
+    .work-step .kind, .work-step .status, .work-group .status, .work-child .kind, .work-child .status {
+      color: #9a9a9a;
+      font-size: 0.8rem;
+    }
+    .work-step pre, .work-group pre, .work-child pre {
+      margin: 0.15rem 0 0.4rem;
+      padding: 0.55rem 0.7rem;
+      border-radius: 0.7rem;
+      background: #141414;
+      color: #e4e4e4;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 0.82rem;
+    }
+    .work-child {
+      padding-left: 0.75rem;
+    }
+    .work-edit {
+      width: 100%;
+      min-width: 0;
+      margin: 0.2rem 0;
+      border: 1px solid #2c2c2c;
+      border-radius: 10px;
+      background: #111;
+      overflow: hidden;
+    }
+    .work-edit > button {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      width: 100%;
+      min-width: 0;
+      min-height: 0;
+      padding: 0.45rem 0.65rem;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      color: #ececec;
+      text-align: left;
+      font: inherit;
+    }
+    .work-edit-kind {
+      flex: 0 0 auto;
+      color: #9a9a9a;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .work-edit-name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 600;
+    }
+    .work-edit-counts {
+      margin-left: auto;
+      flex: 0 0 auto;
+      font-variant-numeric: tabular-nums;
+      font-size: 0.8rem;
+    }
+    .work-edit-add { color: #3dd68c; }
+    .work-edit-del { color: #ff7b72; }
+    .work-edit-diff {
+      margin: 0;
+      max-height: 11rem;
+      overflow: auto;
+      scrollbar-width: thin;
+      border-top: 1px solid #2c2c2c;
+      background: #0c0c0c;
+      font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+      font-size: 0.75rem;
+      line-height: 1.4;
+    }
+    .work-edit-line {
+      display: grid;
+      grid-template-columns: 2.4rem 1fr;
+      gap: 0.45rem;
+      padding: 0.04rem 0.55rem;
+      white-space: pre;
+    }
+    .work-edit-line span:first-child {
+      color: #7a7a7a;
+      text-align: right;
+    }
+    .work-edit-line.add { color: #b8f0c6; background: rgba(46, 160, 67, 0.18); }
+    .work-edit-line.del { color: #ffc1c1; background: rgba(248, 81, 73, 0.18); }
+    @media (max-width: 799px) {
+      .work-edit-diff { display: none; max-height: 7.5rem; }
+      .work-edit.open .work-edit-diff { display: block; }
+    }
     .change-mark:disabled {
       opacity: 1;
       color: #e4e4e4;
@@ -1045,6 +1176,7 @@ function browserClient() {
   let openOverlay = null;
   let selectedChangePath = null;
   let expandedGaps = new Set();
+  let expandedSteps = new Set();
   let changeDiffScroll = 0;
 
   const overlays = {
@@ -1214,32 +1346,11 @@ function browserClient() {
       </button>`;
     }).join("") || (active ? '<p class="empty">No chats yet.</p>' : "");
 
+    const transcriptBox = $("transcript");
+    const stick = transcriptBox.scrollHeight - transcriptBox.scrollTop - transcriptBox.clientHeight < 48;
     const transcript = composingNew
       ? '<p class="hint">New chat. Send a message to start it.</p>'
-      : next.transcript.map((message) => {
-        if (message.role === "change") {
-          const verb = message.action === "delete"
-            ? "Deleted"
-            : message.action === "create"
-              ? "Created"
-              : message.action === "move"
-                ? "Moved"
-                : "Edited";
-          const place = filePlace(message.path);
-          return `<button type="button" class="change-mark" data-open-changes data-change-path="${esc(message.path)}" title="${esc(message.path)}">
-            <span>${esc(verb)} ${esc(fileName(message.path))}${place ? ` · ${esc(place)}` : ""}</span>
-          </button>`;
-        }
-        const user = message.role === "user";
-        const who = user ? "You" : message.role === "assistant" ? "Assistant" : message.role;
-        const body = user
-          ? `<p class="body">${esc(message.text)}</p>`
-          : `<div class="body md">${renderMarkdown(message.text)}</div>`;
-        return `<article class="message message-${user ? "user" : "assistant"}">
-          <p class="sr-only">${esc(who)}</p>
-          ${body}
-        </article>`;
-      }).join("") || (active ? '<p class="hint">Send a message.</p>' : '<p class="hint">Choose a workspace to begin.</p>');
+      : transcriptHtml(next.transcript) || (active ? '<p class="hint">Send a message.</p>' : '<p class="hint">Choose a workspace to begin.</p>');
     const activity = showRun && !next.pending && next.activity
       ? `<div class="activity" role="status" aria-live="polite">
           <span class="spinner" aria-hidden="true"></span>
@@ -1323,9 +1434,110 @@ function browserClient() {
       if (nextDiff) nextDiff.scrollTop = changeDiffScroll;
     }
 
-    const box = $("transcript");
-    box.scrollTop = box.scrollHeight;
+    if (stick) transcriptBox.scrollTop = transcriptBox.scrollHeight;
     growText();
+  }
+
+  function transcriptHtml(messages) {
+    const parts = [];
+    let log = [];
+    const flush = () => {
+      if (!log.length) return;
+      parts.push(`<div class="work-log">${log.join("")}</div>`);
+      log = [];
+    };
+    for (const message of messages ?? []) {
+      if (message.role === "group") {
+        log.push(workGroupHtml(message));
+        continue;
+      }
+      if (message.role === "step") {
+        log.push(workStepHtml(message));
+        continue;
+      }
+      flush();
+      if (message.role === "change") {
+        const verb = message.action === "delete"
+          ? "Deleted"
+          : message.action === "create"
+            ? "Created"
+            : message.action === "move"
+              ? "Moved"
+              : "Edited";
+        const place = filePlace(message.path);
+        parts.push(`<button type="button" class="change-mark" data-open-changes data-change-path="${esc(message.path)}" title="${esc(message.path)}">
+            <span>${esc(verb)} ${esc(fileName(message.path))}${place ? ` · ${esc(place)}` : ""}</span>
+          </button>`);
+        continue;
+      }
+      const user = message.role === "user";
+      const who = user ? "You" : message.role === "assistant" ? "Assistant" : message.role;
+      const body = user
+        ? `<p class="body">${esc(message.text)}</p>`
+        : `<div class="body md">${renderMarkdown(message.text)}</div>`;
+      parts.push(`<article class="message message-${user ? "user" : "assistant"}">
+          <p class="sr-only">${esc(who)}</p>
+          ${body}
+        </article>`);
+    }
+    flush();
+    return parts.join("");
+  }
+
+  function workGroupHtml(group) {
+    const open = expandedSteps.has(group.id);
+    const kids = open ? (group.steps || []).map((step) => workStepHtml(step, true)).join("") : "";
+    return `<div class="work-group">
+      <button type="button" data-expand-step="${esc(group.id)}">
+        <span>${esc(group.title)}</span>
+        ${statusHtml(group.status, group.kind)}
+      </button>
+      ${kids}
+    </div>`;
+  }
+
+  function workStepHtml(step, nested = false) {
+    if (step.kind === "edit" || step.kind === "delete") return workEditHtml(step);
+    const open = expandedSteps.has(step.id);
+    const command = step.kind === "command" ? step.raw?.command : "";
+    const detail = [command, step.detail, step.answer].filter(Boolean).join("\n\n");
+    const canOpen = Boolean(detail);
+    const kind = step.kind === "subagent" ? `<span class="kind">${esc(step.kindLabel || "Explorer")}</span>` : "";
+    const body = open && detail ? `<pre>${esc(detail)}</pre>` : "";
+    const title = `<span>${esc(step.title)}</span>${kind}${statusHtml(step.status, step.kind)}`;
+    return `<div class="${nested ? "work-child" : "work-step"}">
+      ${canOpen ? `<button type="button" data-expand-step="${esc(step.id)}">${title}</button>` : `<div>${title}</div>`}
+      ${body}
+    </div>`;
+  }
+
+  function workEditHtml(step) {
+    const open = expandedSteps.has(step.id);
+    const name = fileName(step.path || "") || step.title || "file";
+    const ext = (name.split(".").pop() || "").slice(0, 4);
+    const counts = [
+      step.added ? `<span class="work-edit-add">+${esc(String(step.added))}</span>` : "",
+      step.removed ? `<span class="work-edit-del">-${esc(String(step.removed))}</span>` : "",
+    ].filter(Boolean).join(" ");
+    const lines = (step.lines || []).map((line) =>
+      `<div class="work-edit-line ${esc(line.kind || "ctx")}"><span>${esc(String(line.n || ""))}</span><span>${esc(line.text || " ")}</span></div>`
+    ).join("");
+    return `<div class="work-edit${open ? " open" : ""}">
+      <button type="button" data-expand-step="${esc(step.id)}">
+        <span class="work-edit-kind">${esc(ext || step.kind)}</span>
+        <span class="work-edit-name">${esc(name)}</span>
+        ${counts ? `<span class="work-edit-counts">${counts}</span>` : ""}
+        ${statusHtml(step.status, step.kind)}
+      </button>
+      ${lines ? `<div class="work-edit-diff">${lines}</div>` : ""}
+    </div>`;
+  }
+
+  function statusHtml(status, kind) {
+    if (kind === "subagent" && status === "completed") return `<span class="status">Completed</span>`;
+    if (!status || status === "completed" || status === "running") return "";
+    const label = status === "waiting" ? "Waiting" : status === "failed" ? "Failed" : status === "stopped" ? "Stopped" : status === "rejected" ? "Rejected" : status;
+    return `<span class="status">${esc(label)}</span>`;
   }
 
   function pendingHeading(kicker, title) {
@@ -1339,6 +1551,7 @@ function browserClient() {
     if (!pending) return "";
     if (pending.kind === "command") {
       return `<h2>Pending command</h2>
+        ${pending.description ? `<p>${esc(pending.description)}</p>` : ""}
         <pre class="wrap">${esc(pending.label)}</pre>
         <div class="decision">
           <button type="button" class="primary" data-decision="allow-once">Allow once</button>
@@ -1389,6 +1602,11 @@ function browserClient() {
         selectedChangePath = target.getAttribute("data-select-change");
         changeDiffScroll = 0;
         render(state);
+      } else if (target.hasAttribute("data-expand-step")) {
+        const id = target.getAttribute("data-expand-step");
+        if (expandedSteps.has(id)) expandedSteps.delete(id);
+        else expandedSteps.add(id);
+        if (state) render(state);
       } else if (target.hasAttribute("data-expand-gap")) {
         expandedGaps.add(gapKey(target.getAttribute("data-path"), target.getAttribute("data-expand-gap")));
         const diffBox = $("change-diff");

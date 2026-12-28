@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { lineCounts } from "../diff.js";
+import { writeShape } from "../work-log.js";
 import { baselineLines } from "./changes.js";
 import { TRAILING_CHANGE } from "./exchanges.js";
 import { bytesField, fieldValues, readFields, stringField, varintField } from "./protobuf.js";
@@ -193,13 +194,17 @@ function buildExchanges(database, { chatId, workspaceId, exchanges, fileChanges,
   const built = { rootPrompts: [], turns: [], recentUserMessages: [], headers: [], ranges: {}, fileChanges: {} };
   const modeNumber = desktopMode(session.mode).number;
   const modelName = desktopModelConfig(session).modelName;
+  const writtenChanges = new Set();
+  const addFileChange = (change) => {
+    if (!change || writtenChanges.has(change.path)) return;
+    const written = writeFileChange(database, { chatId, workspaceId, change, source: sources.assistant.bubble, time, fileRecord });
+    built.headers.push(written.header);
+    built.ranges[written.header.bubbleId] = [0, 0];
+    built.fileChanges[change.path] = { bubbleId: written.header.bubbleId, diffId: written.diffId };
+    writtenChanges.add(change.path);
+  };
   const addFileChanges = (exchangeIndex) => {
-    for (const change of fileChanges.filter((candidate) => candidate.exchangeIndex === exchangeIndex)) {
-      const written = writeFileChange(database, { chatId, workspaceId, change, source: sources.assistant.bubble, time, fileRecord });
-      built.headers.push(written.header);
-      built.ranges[written.header.bubbleId] = [0, 0];
-      built.fileChanges[change.path] = { bubbleId: written.header.bubbleId, diffId: written.diffId };
-    }
+    for (const change of fileChanges.filter((candidate) => candidate.exchangeIndex === exchangeIndex)) addFileChange(change);
   };
   for (const [exchangeIndex, exchange] of exchanges.entries()) {
     const userBubbleId = randomUUID();
@@ -218,19 +223,42 @@ function buildExchanges(database, { chatId, workspaceId, exchanges, fileChanges,
     delete userBubble.checkpointId;
     writeBubble(database, chatId, userBubble);
     built.headers.push(cloneHeader(sources.user.header, userBubbleId, time));
+    let assistantText = "";
+    const flushAssistant = () => {
+      if (!assistantText) return;
+      const assistantBubbleId = randomUUID();
+      writeBubble(database, chatId, cloneBubble(sources.assistant.bubble, { bubbleId: assistantBubbleId, text: assistantText, time }));
+      built.headers.push(cloneHeader(sources.assistant.header, assistantBubbleId, time));
+      built.ranges[assistantBubbleId] = [0, 0];
+      assistantText = "";
+    };
+    for (const item of exchange.items ?? []) {
+      if (item.role === "assistant") {
+        assistantText = assistantText ? `${assistantText}\n\n${item.text}` : item.text;
+        continue;
+      }
+      flushAssistant();
+      if (item.role === "step") {
+        const written = writeWorkStep(database, { chatId, step: item, source: sources.assistant.bubble, time });
+        built.headers.push(written.header);
+        built.ranges[written.header.bubbleId] = [0, 0];
+        if ((item.kind === "edit" || item.kind === "delete") && item.path) {
+          addFileChange(fileChanges.find((change) => change.path === item.path && change.exchangeIndex === exchangeIndex));
+        }
+        continue;
+      }
+      if (item.role === "change") {
+        addFileChange(fileChanges.find((change) => change.path === item.path && change.exchangeIndex === exchangeIndex));
+      }
+    }
+    flushAssistant();
     addFileChanges(exchangeIndex);
     if (exchange.assistantText) {
       const step = bytesField(1, stringField(1, exchange.assistantText));
       turnParts.push(bytesField(2, putBlob(database, step)));
       built.rootPrompts.push(rootPrompt(database, "assistant", exchange.assistantText));
-      const assistantBubbleId = randomUUID();
-      writeBubble(database, chatId, cloneBubble(sources.assistant.bubble, { bubbleId: assistantBubbleId, text: exchange.assistantText, time }));
-      built.headers.push(cloneHeader(sources.assistant.header, assistantBubbleId, time));
-      built.ranges[userBubbleId] = exchange.userRange;
-      built.ranges[assistantBubbleId] = exchange.assistantRange;
-    } else {
-      built.ranges[userBubbleId] = [exchange.userRange[0], exchange.assistantRange[1]];
     }
+    built.ranges[userBubbleId] = [exchange.userRange[0], exchange.assistantRange[1]];
     turnParts.push(stringField(10, userBubbleId));
     const turn = bytesField(1, Buffer.concat(turnParts));
     built.turns.push(bytesField(STATE_FIELDS.turn, putBlob(database, turn)));
@@ -238,6 +266,49 @@ function buildExchanges(database, { chatId, workspaceId, exchanges, fileChanges,
   }
   addFileChanges(TRAILING_CHANGE);
   return built;
+}
+
+function writeWorkStep(database, { chatId, step, source, time }) {
+  const bubbleId = randomUUID();
+  const shape = writeShape(step);
+  const bubble = cloneBubble(source, { bubbleId, text: "", time });
+  bubble.capabilityType = shape.capabilityType;
+  if (shape.capabilityType === 30) {
+    bubble.thinking = shape.thinking;
+    bubble.thinkingDurationMs = 0;
+    bubble.thinkingStyle = 1;
+  } else {
+    const toolCallId = step.id || `toolu_remote_${randomUUID().replaceAll("-", "")}`;
+    bubble.toolFormerData = {
+      tool: shape.tool,
+      toolIndex: 0,
+      modelCallId: "",
+      toolCallId,
+      status: step.status === "failed" ? "error" : step.status === "rejected" ? "rejected" : step.status === "stopped" ? "cancelled" : "completed",
+      name: shape.name,
+      params: JSON.stringify(shape.params),
+      result: JSON.stringify(shape.result ? { output: shape.result } : {}),
+    };
+  }
+  writeBubble(database, chatId, bubble);
+  const header = {
+    bubbleId,
+    type: ASSISTANT_BUBBLE,
+    grouping: shape.capabilityType === 30
+      ? { isRenderable: true, capabilityType: 30, hasThinking: true, thinkingDurationMs: 0, toolDisplayComputed: true }
+      : {
+        isRenderable: true,
+        capabilityType: 15,
+        toolFormerTool: shape.tool,
+        toolFormerStatus: step.status === "failed" ? "error" : step.status === "rejected" ? "rejected" : step.status === "stopped" ? "cancelled" : "completed",
+        toolCallId: bubble.toolFormerData.toolCallId,
+        toolCallCase: shape.toolCallCase,
+        ...(shape.path ? { toolDisplayPath: shape.path } : {}),
+        toolDisplayComputed: true,
+      },
+    ...timestamps(time),
+  };
+  return { header };
 }
 
 function writeFileChange(database, { chatId, workspaceId, change, source, time, fileRecord }) {

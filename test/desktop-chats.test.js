@@ -93,7 +93,10 @@ function readValue(storeFile, key) {
 }
 
 function spoken(messages) {
-  return messages.map((message) => message.text ?? `change ${message.path}`);
+  return messages.map((message) => {
+    if (message.role === "step" || message.role === "group") return message.title;
+    return message.text ?? `change ${message.path}`;
+  });
 }
 
 function phoneSession(overrides) {
@@ -109,11 +112,21 @@ function phoneSession(overrides) {
   };
 }
 
-test("desktop chats are read from the IDE store without thinking, tool steps, or background task notices", () => {
+test("desktop chats are read from the IDE store with the work log, and without background task notices", () => {
   const { workspace, desktop, authFile } = seededStore();
   assert.deepEqual(desktop.list(workspace), [{ id: templateChatId, title: "Fix the login bug", updatedAt: 1000 }]);
   assert.deepEqual(desktop.read(templateChatId).messages, [
     { bubbleId: "user-1", role: "user", text: "Fix the login bug" },
+    { bubbleId: "thinking-1", role: "step", id: "thinking-1", kind: "think", title: "Thinking", status: "completed", detail: "" },
+    {
+      bubbleId: "edit-1",
+      role: "step",
+      id: "edit-1",
+      kind: "edit",
+      title: "Edited auth.ts",
+      status: "completed",
+      path: authFile,
+    },
     { bubbleId: "edit-1", role: "change", path: authFile, action: "edit" },
     { bubbleId: "reply-1", role: "assistant", text: "I will inspect auth.ts." },
   ]);
@@ -253,8 +266,28 @@ test("a phone change is written into the desktop chat as an edit with a pending 
   assert.equal(readValue(storeFile, fileState.contentKey), "before\n");
   assert.equal(fileState.firstEditBubbleId, appended[1].bubbleId);
 
-  assert.deepEqual(desktop.transcript(session).slice(3), session.transcript);
+  assert.deepEqual(desktop.transcript(session).slice(-session.transcript.length), session.transcript);
   assert.equal(desktop.write(workspace, session), false);
+});
+
+test("a phone work log is written into the desktop chat and reads back", () => {
+  const { workspace, desktop } = seededStore();
+  const session = phoneSession({
+    transcript: [
+      { role: "user", text: "Look around" },
+      { role: "step", id: "think-1", kind: "think", title: "Thinking", status: "completed", detail: "Check the tests." },
+      { role: "step", id: "read-1", kind: "read", title: "Read page.js", status: "completed", path: "src/page.js", raw: { path: "src/page.js" } },
+      { role: "step", id: "cmd-1", kind: "command", title: "Rejected npm test", status: "rejected", raw: { command: "npm test" } },
+      { role: "assistant", text: "Done." },
+    ],
+  });
+  assert.equal(desktop.write(workspace, session), true);
+  const titles = desktop.read(session.ideChatId).messages
+    .filter((message) => message.role === "step")
+    .map((message) => message.title);
+  assert.deepEqual(titles, ["Thinking", "Read page.js", "Rejected npm test"]);
+  const thought = desktop.read(session.ideChatId).messages.find((message) => message.kind === "think");
+  assert.equal(thought.detail, "Check the tests.");
 });
 
 test("a phone session becomes a desktop chat once its exchanges finish", () => {
@@ -276,7 +309,11 @@ test("a phone session becomes a desktop chat once its exchanges finish", () => {
   assert.deepEqual(desktop.list(workspace).map((chat) => chat.title), ["Phone chat", "Fix the login bug"]);
   assert.deepEqual(
     desktop.read(session.ideChatId).messages.map(({ role, text }) => ({ role, text })),
-    [{ role: "user", text: "Rename the button" }, { role: "assistant", text: "Renaming it.\n\nDone." }],
+    [
+      { role: "user", text: "Rename the button" },
+      { role: "assistant", text: "Renaming it." },
+      { role: "assistant", text: "Done." },
+    ],
   );
   assert.deepEqual(desktop.transcript(session), session.transcript);
 
@@ -356,7 +393,7 @@ test("a phone deletion is written as a desktop delete message without a pending 
   const record = JSON.parse(readValue(storeFile, `composerData:${templateChatId}`));
   assert.equal(readValue(storeFile, record.originalFileStates[pathToFileURL(gone).href].contentKey), "bye\n");
   assert.deepEqual(
-    desktop.read(templateChatId).messages.find((message) => message.path === gone),
+    desktop.read(templateChatId).messages.find((message) => message.role === "change" && message.path === gone),
     { bubbleId: desktopBubbleId, role: "change", path: gone, action: "delete" },
   );
   assert.equal(desktop.write(workspace, session), false);
@@ -377,7 +414,7 @@ test("a file edited and later deleted in a desktop chat gets a marker for each",
 
   assert.equal(desktop.write(workspace, session), true);
   assert.deepEqual(
-    desktop.read(templateChatId).messages.filter((message) => message.path === authFile).map((message) => message.action),
+    desktop.read(templateChatId).messages.filter((message) => message.role === "change" && message.path === authFile).map((message) => message.action),
     ["edit", "delete"],
   );
 });
@@ -391,6 +428,8 @@ test("a session that continued a desktop chat adds its lines after what the IDE 
 
   const expected = [
     "Fix the login bug",
+    "Thinking",
+    "Edited auth.ts",
     `change ${authFile}`,
     "I will inspect auth.ts.",
     "Also cover the refresh token",
@@ -415,6 +454,16 @@ test("desktop chats whose headers moved into a chunked log still show their mess
   const reader = createDesktopChats({ storeFile, ideRunning: () => false, hostRunning: () => false });
   assert.deepEqual(reader.read(templateChatId).messages, [
     { bubbleId: "user-1", role: "user", text: "Fix the login bug" },
+    { bubbleId: "thinking-1", role: "step", id: "thinking-1", kind: "think", title: "Thinking", status: "completed", detail: "" },
+    {
+      bubbleId: "edit-1",
+      role: "step",
+      id: "edit-1",
+      kind: "edit",
+      title: "Edited auth.ts",
+      status: "completed",
+      path: authFile,
+    },
     { bubbleId: "edit-1", role: "change", path: authFile, action: "edit" },
     { bubbleId: "reply-1", role: "assistant", text: "I will inspect auth.ts." },
   ]);
@@ -427,6 +476,8 @@ test("desktop chats whose headers moved into a chunked log still show their mess
   assert.equal(reader.write(workspace, session), true);
   assert.deepEqual(spoken(reader.read(templateChatId).messages), [
     "Fix the login bug",
+    "Thinking",
+    "Edited auth.ts",
     `change ${authFile}`,
     "I will inspect auth.ts.",
     "Also cover the refresh token",
@@ -489,6 +540,7 @@ test("pending exchanges keep leading change markers and skip the running one", (
     assistantText: "",
     userRange: [2, 4],
     assistantRange: [4, 4],
+    items: [],
     end: 4,
   }]);
   assert.equal(pendingExchanges(transcript, 0, true).length, 1);
@@ -587,6 +639,8 @@ test("a desktop chat that lost written phone lines keeps them on the website and
     desktop.transcript(session).map(({ role, text }) => ({ role, text })),
     [
       { role: "user", text: "Fix the login bug" },
+      { role: "step", text: undefined },
+      { role: "step", text: undefined },
       { role: "change", text: undefined },
       { role: "assistant", text: "I will inspect auth.ts." },
       { role: "user", text: "Also cover the refresh token" },
@@ -598,7 +652,7 @@ test("a desktop chat that lost written phone lines keeps them on the website and
   assert.equal(session.desktopWritten, 2);
   assert.equal(desktop.status({ directory: workspace, session }), null);
   assert.deepEqual(
-    desktop.read(templateChatId).messages.filter((message) => message.role !== "change").map(({ role, text }) => ({ role, text })),
+    desktop.read(templateChatId).messages.filter((message) => message.role === "user" || message.role === "assistant").map(({ role, text }) => ({ role, text })),
     [
       { role: "user", text: "Fix the login bug" },
       { role: "assistant", text: "I will inspect auth.ts." },

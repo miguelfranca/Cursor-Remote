@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readFields } from "./protobuf.js";
+import { attachEditPreview, desktopStep } from "../work-log.js";
 
 export const USER_BUBBLE = 1;
 export const ASSISTANT_BUBBLE = 2;
@@ -10,6 +11,7 @@ const BACKGROUND_TASK_COMPLETION = 3;
 const FILE_TOOL_ACTIONS = { editToolCall: "edit", deleteToolCall: "delete" };
 const HEADER_CHUNK_PREFIX = "composerConvHeaders:";
 const HEADER_CHUNK_PAD = 6;
+const previewCache = new Map();
 
 export function openStore(storeFile, { readOnly }) {
   if (!existsSync(storeFile)) return null;
@@ -111,10 +113,10 @@ export function readChat(database, chatId) {
     .filter(([, state]) => state?.isNewlyCreated)
     .map(([uri]) => uri));
   const wanted = headers.filter((header) =>
-    header.type === USER_BUBBLE || (header.type === ASSISTANT_BUBBLE && !header.grouping?.capabilityType),
+    header.type === USER_BUBBLE
+    || header.type === ASSISTANT_BUBBLE,
   );
-  const editBubbleIds = headers.filter((header) => fileToolAction(header) === "edit").map((header) => header.bubbleId);
-  const bubbles = readBubbles(database, chatId, [...wanted.map((header) => header.bubbleId), ...editBubbleIds]);
+  const bubbles = readBubbles(database, chatId, wanted.map((header) => header.bubbleId));
   const messages = [];
   const editTimes = {};
   const editBaselines = {};
@@ -122,12 +124,18 @@ export function readChat(database, chatId) {
   let answeringBackgroundTask = false;
   for (const header of headers) {
     const { bubbleId } = header;
+    const bubble = bubbles.get(bubbleId);
+    const step = desktopStep(header, bubble);
+    if (step) {
+      if (step.kind === "edit" || step.kind === "delete") fillEditPreview(database, header, bubble, step);
+      messages.push(step);
+    }
     const toolAction = fileToolAction(header);
     if (toolAction) {
       const path = header.grouping.toolDisplayPath;
       editTimes[header.grouping.toolCallId] = Date.parse(header.createdAt) || 0;
       if (toolAction === "edit") {
-        const before = editBefore(database, bubbles.get(bubbleId));
+        const before = editBefore(database, bubble);
         if (before !== undefined) editBaselines[header.grouping.toolCallId] = before;
       }
       const action = toolAction === "edit" && createdFiles.has(pathToFileURL(path).href) ? "create" : toolAction;
@@ -137,7 +145,6 @@ export function readChat(database, chatId) {
       messages.push({ bubbleId, role: "change", path, action });
       continue;
     }
-    const bubble = bubbles.get(bubbleId);
     if (bubble?.type === USER_BUBBLE) {
       answeringBackgroundTask = isBackgroundTaskCompletion(bubble);
       if (bubble.text && !answeringBackgroundTask) messages.push({ bubbleId, role: "user", text: bubble.text });
@@ -150,11 +157,42 @@ export function readChat(database, chatId) {
 
 function editBefore(database, bubble) {
   const result = parseJson(bubble?.toolFormerData?.result);
+  return contentText(database, result?.beforeContentId);
+}
+
+function fillEditPreview(database, header, bubble, step) {
+  const result = parseJson(bubble?.toolFormerData?.result);
   const beforeId = result?.beforeContentId;
-  if (typeof beforeId !== "string") return undefined;
-  const value = readValue(database, beforeId);
+  const afterId = result?.afterContentId;
+  const key = `${beforeId || ""}:${afterId || ""}`;
+  const cached = beforeId || afterId ? previewCache.get(key) : null;
+  if (cached) {
+    if (cached.added != null) step.added = cached.added;
+    if (cached.removed != null) step.removed = cached.removed;
+    if (cached.lines) step.lines = cached.lines;
+  } else {
+    attachEditPreview(step, contentText(database, beforeId), contentText(database, afterId));
+    if (beforeId || afterId) {
+      if (previewCache.size > 400) previewCache.clear();
+      previewCache.set(key, { added: step.added, removed: step.removed, lines: step.lines });
+    }
+  }
+  const added = numberish(header.grouping?.editLinesAdded);
+  const removed = numberish(header.grouping?.editLinesRemoved);
+  if (added != null) step.added = added;
+  if (removed != null) step.removed = removed;
+}
+
+function contentText(database, id) {
+  if (typeof id !== "string") return undefined;
+  const value = readValue(database, id);
   if (typeof value !== "string" && !Buffer.isBuffer(value)) return undefined;
   return String(value);
+}
+
+function numberish(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : undefined;
 }
 
 export function pendingRowKey(workspaceId, diffId) {

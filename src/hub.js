@@ -12,6 +12,21 @@ import { runSendToPc, sendToPcOffered } from "./send-to-pc.js";
 import { ideProjectDirectories } from "./ide-projects.js";
 import { currentText, remember, repairBaseline, restore } from "./changes.js";
 import { activityLabel, commandKey, isDeletion, isFileMutation, mutationAction, pathsFromTool, priorFromTool } from "./command-key.js";
+import {
+  addPlan,
+  addQuestion,
+  answerPlan,
+  answerQuestion,
+  applySubagent,
+  applyThought,
+  applyTool,
+  closeThought,
+  finishOpenSteps,
+  groupWorkLog,
+  markCommandAnswer,
+  markCommandWaiting,
+  stopOpenSteps,
+} from "./work-log.js";
 import { changeParts } from "./diff.js";
 import { displayText, normalizeFiles, promptBlocks } from "./files.js";
 import { composePrompt, listSkills, skillBodies } from "./skills.js";
@@ -51,6 +66,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
   let writingDesktop = false;
 
   save();
+  stopInterruptedSteps();
 
   function publish({ onlyIfChanged = false } = {}) {
     if (onlyIfChanged && !listeners.size) return;
@@ -350,6 +366,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       const run = session ? runs.get(session.id) : null;
       if (!run || !connection) return;
       run.stopped = true;
+      stopOpenSteps(session);
       connection.cancel({ sessionId: session.id }).catch(() => {});
       finishWait(session.id, { outcome: { outcome: "cancelled" } });
     },
@@ -375,6 +392,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       if (run) {
         run.stopped = true;
         run.sendNowId = id;
+        stopOpenSteps(session);
         if (connection) connection.cancel({ sessionId: session.id }).catch(() => {});
         finishWait(session.id, { outcome: { outcome: "cancelled" } });
         publish();
@@ -401,6 +419,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
         save();
       }
       const optionId = optionFor(waiter.options, optionKind);
+      markCommandAnswer(session, waiter.tool, decision);
       finishWait(session.id, { outcome: { outcome: "selected", optionId } });
     },
     answerQuestion(body) {
@@ -408,9 +427,11 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       const waiter = session ? waits.get(session.id) : null;
       if (!waiter || waiter.kind !== "question") throw new Error("Nothing is waiting.");
       if (waiter.source === "elicitation") {
+        answerQuestion(session, body);
         finishWait(session.id, body.skip ? { action: "cancel" } : { action: "decline" });
         return;
       }
+      answerQuestion(session, body);
       finishWait(session.id, body.skip
         ? { outcome: { outcome: "skipped" } }
         : { outcome: { outcome: "answered", answers: body.answers } });
@@ -419,6 +440,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       const session = activeSession();
       const waiter = session ? waits.get(session.id) : null;
       if (!waiter || waiter.kind !== "plan") throw new Error("Nothing is waiting.");
+      answerPlan(session, accepted);
       finishWait(session.id, accepted
         ? { outcome: { outcome: "accepted" } }
         : { outcome: { outcome: "rejected" } });
@@ -521,7 +543,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
     const session = open.session ?? null;
     if (session) ensureChangeMarks(session);
     const skills = listSkills(directory);
-    const transcript = open.chat ? open.chat.messages : session ? desktop.transcript(session) : [];
+    const transcript = groupWorkLog(open.chat ? open.chat.messages : session ? desktop.transcript(session) : []);
     const run = session ? runs.get(session.id) : null;
     const waiter = session ? waits.get(session.id) : null;
     return {
@@ -738,6 +760,8 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       if (run) run.failed = true;
       if (!run?.stopped && !run?.sendNowId) showError(cause);
     }).finally(() => {
+      if (run?.stopped || run?.failed) stopOpenSteps(session);
+      else finishOpenSteps(session);
       runs.delete(session.id);
       finishWait(session.id, { outcome: { outcome: "cancelled" } });
       const action = queueAfterRun(run);
@@ -795,18 +819,21 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       sessionUpdate,
       extMethod,
       async createElicitation(params) {
-        return waitFor(sessionForRequest(params), {
+        const session = sessionForRequest(params);
+    const view = {
+      kind: "question",
+      title: "The agent needs an answer",
+      questions: [{
+        id: "note",
+        prompt: JSON.stringify(params?.message ?? params?.prompt ?? params, null, 2),
+        options: [],
+      }],
+    };
+    if (session) addQuestion(session, view);
+    return waitFor(session, {
           kind: "question",
           source: "elicitation",
-          view: {
-            kind: "question",
-            title: "The agent needs an answer",
-            questions: [{
-              id: "note",
-              prompt: JSON.stringify(params?.message ?? params?.prompt ?? params, null, 2),
-              options: [],
-            }],
-          },
+          view,
         });
       },
     };
@@ -814,10 +841,12 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
     agentProcess.on("exit", () => {
       connection = null;
       starting = null;
-      for (const run of runs.values()) {
+      for (const [id, run] of runs) {
         run.stopped = true;
         run.failed = true;
         run.sendNowId = null;
+        const session = findSession(id);
+        if (session) stopOpenSteps(session);
       }
       runs.clear();
       liveSessions.clear();
@@ -841,15 +870,28 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
   function requestPermission(params) {
     const tool = params.toolCall;
     const session = findSession(params.sessionId) ?? sessionForRequest(params);
-    if (session) trackMutations(session, tool);
+    if (session) {
+      trackMutations(session, tool);
+      applyTool(session, tool);
+    }
     const described = commandKey(tool);
     if (!described) return allow(params.options);
-    if (session?.allowances?.includes(described.key)) return allow(params.options);
+    if (session?.allowances?.includes(described.key)) {
+      if (session) markCommandAnswer(session, tool, "allow-once");
+      return allow(params.options);
+    }
+    if (session) markCommandWaiting(session, tool);
     return waitFor(session, {
       kind: "command",
       key: described.key,
+      tool,
       options: params.options,
-      view: { kind: "command", label: described.label, title: tool.title || described.label },
+      view: {
+        kind: "command",
+        label: described.label,
+        title: tool.title || described.label,
+        description: tool.rawInput?.description || tool.rawInput?.commandDescription || "",
+      },
     });
   }
 
@@ -861,18 +903,26 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
     if (update.sessionUpdate === "agent_message_chunk" && run) {
       const text = update.content?.type === "text" ? update.content.text : "";
       if (text) {
+        closeThought(session);
         append(session, "assistant", text);
         run.activity = "Writing";
       }
     }
     if (update.sessionUpdate === "agent_thought_chunk" && run) {
+      const text = update.content?.type === "text" ? update.content.text : "";
+      applyThought(session, text);
       run.activity = "Thinking";
     }
     if (update.sessionUpdate === "user_message_chunk") return;
     if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") && run) {
       trackMutations(session, update);
+      applyTool(session, update);
       const done = update.status === "completed" || update.status === "failed" || update.status === "cancelled";
       run.activity = done ? "Thinking" : activityLabel(update);
+    }
+    if (update.sessionUpdate === "subagent_update" && run) {
+      applySubagent(session, update);
+      run.activity = update.title || "Working";
     }
     if (update.sessionUpdate === "current_mode_update" && update.modeId) {
       session.mode = String(update.modeId);
@@ -932,24 +982,30 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
 
   function extMethod(method, params) {
     if (method === "cursor/ask_question") {
-      return waitFor(sessionForRequest(params), {
+      const session = sessionForRequest(params);
+      const view = {
+        kind: "question",
+        title: params.title || "Agent question",
+        questions: params.questions || [],
+      };
+      if (session) addQuestion(session, view);
+      return waitFor(session, {
         kind: "question",
         source: "cursor",
-        view: {
-          kind: "question",
-          title: params.title || "Agent question",
-          questions: params.questions || [],
-        },
+        view,
       });
     }
     if (method === "cursor/create_plan") {
-      return waitFor(sessionForRequest(params), {
+      const session = sessionForRequest(params);
+      const view = {
         kind: "plan",
-        view: {
-          kind: "plan",
-          title: params.name || "Plan",
-          text: params.plan || params.overview || "",
-        },
+        title: params.name || "Plan",
+        text: params.plan || params.overview || "",
+      };
+      if (session) addPlan(session, view);
+      return waitFor(session, {
+        kind: "plan",
+        view,
       });
     }
     return {};
@@ -1000,6 +1056,12 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
     });
     session.configOptions = next.configOptions;
     session.model = currentModelName(session.configOptions);
+  }
+
+  function stopInterruptedSteps() {
+    for (const workspace of Object.values(state.workspaces)) {
+      for (const session of Object.values(workspace.sessions ?? {})) stopOpenSteps(session);
+    }
   }
 
   function findSession(id) {

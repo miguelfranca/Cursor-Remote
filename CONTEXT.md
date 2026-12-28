@@ -132,6 +132,10 @@ _Avoid_: custom mode, pinned skill
 The Cursor model a session runs on. A new session starts on Auto.
 _Avoid_: engine, LLM
 
+**Work log**:
+The ordered list, kept in the transcript after the run finishes, of a run's file reads and searches, file edits, allowed commands, subagent tasks, and thinking.
+_Avoid_: activity, tool log, progress, verbose output
+
 ## Relationships
 
 - A **Desktop IDE** may be open while a **Local agent** is running. They do not share a **Session**.
@@ -147,7 +151,7 @@ _Avoid_: engine, LLM
 - The confirm for **Send to PC** stays on the **Client** where the **Operator** asked. Every other open **Client** shows that **Send to PC** is in progress. A second ask does nothing until it finishes. When it finishes, every open **Client** shows the same result.
 - A **Prompt** or **Follow-up** during **Send to PC** is handled like any other. A finished exchange is written if the **Desktop IDE** is still closed. A reply that finishes after the **Desktop IDE** is open again stays waiting on the phone.
 - Every **Session** is written into a **Desktop chat**. One that continued a **Desktop chat** adds its messages at the end of that chat, after whatever the **Desktop IDE** saved. One that started on the **Client** becomes a new **Desktop chat**.
-- What a **Desktop chat** receives is the text of each **Prompt** or **Follow-up** and its reply, with **File attachments** shown by name, and the **Session**'s open **Changes**, each shown where the agent first touched the file. **Pending commands**, **Agent questions**, and **Plans** are not written.
+- What a **Desktop chat** receives is the text of each **Prompt** or **Follow-up** and its reply, with **File attachments** shown by name, the **Session**'s **Work log**, and the **Session**'s open **Changes**, each shown where the agent first touched the file. The **Work log** includes allowed and rejected commands, answered **Agent questions**, and answered **Plans**. A command, question, or plan that is still waiting is not written, because only a finished exchange is written.
 - A **Desktop chat**'s open **Changes** show on the **Client** like any other **Change**, whether or not a **Session** continues that chat. **Accept** and **Undo** work on them there.
 - An **Accept** or **Undo** in the **Desktop IDE** counts as the same answer on the **Client**, even while the **Desktop IDE** is running. The **Desktop IDE**'s Keep is an **Accept**.
 - An **Accept** or **Undo** on the **Client** reaches the **Desktop IDE** only while it is not running. Until then the **Desktop IDE** may still show that **Change** as open. After an **Undo** on the **Client** it no longer does, because the file matches its baseline again.
@@ -189,6 +193,22 @@ _Avoid_: engine, LLM
 - **Allow for the session** matches one shell command line, or one MCP tool call with the same tool and the same arguments. It lasts until that **Session** ends.
 - A command that has already run cannot be rejected. File effects of a run are **Changes**.
 - A **Session** has one **Transcript**.
+- A **Run** has one **Work log**. The **Work log** stays in that **Session**'s **Transcript** after the **Run** finishes.
+- A **Work log** lists file reads and searches, file edits, allowed shell commands and MCP calls, subagent tasks, and thinking.
+- Thinking appears in the **Work log**. Thought text stays closed until the **Operator** opens it.
+- A **Work log** step shows its title. A command shows its short description. Command output, search hits, and thought text open if the **Operator** expands that step.
+- The **Work log** groups exploration the way the **Desktop IDE** does. A specific read stays its own line.
+- A subagent task appears in the **Work log** as a nested task with its title, kind, and outcome.
+- An answered **Agent question** and an answered **Plan** stay in the **Work log**, with the answer.
+- A **Desktop chat** receives answered **Agent questions** and answered **Plans** with the **Work log**.
+- A **Work log** is part of the **Transcript**, so it survives a restart of the process on this PC. A **Run** that was in progress at the restart leaves its cut-off step marked Stopped.
+- A **Work log** keeps a rejected command, a failed step, and a step **Stop** cut off, each marked with that outcome.
+- A **Pending command** appears in the **Work log** while it waits. The pending card is still where the **Operator** answers. After the answer, the **Work log** marks it Allowed or Rejected.
+- A **Desktop chat** opened on the **Client** shows that chat's **Work log** in its **Transcript**.
+- A **Desktop chat** receives the **Work log** of each written **Session**.
+- Continuing a **Desktop chat** on the **Client** gives the **Local agent** the spoken messages. The **Work log** stays for the **Operator** to read.
+- Assistant messages, **Changes**, and **Pending commands** stay as they are. A **Work log** does not replace them.
+- An edit in the **Work log** shows the file, the line counts, and a short diff. On a phone the diff stays closed until the **Operator** opens that edit. A **Change** still opens from its mark in the **Transcript**. Skill chips are not part of the **Work log**.
 - A **Prompt** or **Follow-up** may have **Attachments**. An attachment applies to that message only.
 - A **Prompt** or **Follow-up** may have **File attachments**. A file attachment applies to that message only.
 - A **Pinned skill** applies to later messages in that **Session** until it is unpinned.
@@ -272,9 +292,49 @@ _Avoid_: engine, LLM
 >
 > **Dev:** "Notes has an open change. I remove it from the catalog, then add it back tomorrow."
 > **Domain expert:** "The phone hides it. The **Session** and the open **Change** stay. Adding it back shows them again. You cannot remove it while a **Run** is in progress."
+>
+> **Dev:** "The agent finished. Can I still see which files it read?"
+> **Domain expert:** "Yes. The **Work log** stays in the **Transcript** after the **Run** finishes. It lists the reads, searches, edits, allowed commands, subagent tasks, and thinking. The assistant's sentences stay assistant messages. A **Change** still opens from its mark."
+>
+> **Dev:** "I started this chat in the **Desktop IDE**. I open it on the phone."
+> **Domain expert:** "The **Transcript** shows that **Desktop chat**, including its **Work log**."
+>
+> **Dev:** "I continued that chat on the phone, then used **Send to PC**."
+> **Domain expert:** "The **Desktop chat** receives the phone **Work log** with the reply. Opening it on the PC shows those steps."
+>
+> **Dev:** "I rejected `npm test`, a read failed, and I hit **Stop** during a search."
+> **Domain expert:** "The **Work log** keeps all three, marked Rejected, Failed, and Stopped."
+>
+> **Dev:** "I open a **Desktop chat** and send a **Follow-up**. Does the agent get every file it already read?"
+> **Domain expert:** "No. The first prompt carries the spoken messages. The **Work log** is there for you to read."
+>
+> **Dev:** "The agent thought for a while. Do I see the whole thought?"
+> **Domain expert:** "You see Thinking. Open it if you want the thought text."
+>
+> **Dev:** "It searched around, then read one file from line 200 to 699."
+> **Domain expert:** "The **Work log** groups the exploration, and the specific read stays its own line."
+>
+> **Dev:** "It started two explorer passes."
+> **Domain expert:** "Each one is a nested task in the **Work log**, with its title, Explorer, and Completed when it finishes."
+>
+> **Dev:** "I answered which test runner, then accepted the plan."
+> **Domain expert:** "Both stay in the **Work log**, with those answers."
+>
+> **Dev:** "Then I send that session to the PC."
+> **Domain expert:** "The **Desktop chat** receives those answered questions and the **Plan** with the **Work log**."
+>
+> **Dev:** "`npm test` is waiting. Do I look in the **Work log** or on the card?"
+> **Domain expert:** "Both. The **Work log** shows `npm test` waiting. You answer on the card. Then the **Work log** marks it Allowed or Rejected."
+>
+> **Dev:** "The test printed a long log. Is that all in the **Transcript**?"
+> **Domain expert:** "The **Work log** shows the command's short description. Open that step to read the command and the output."
 
 ## Flagged ambiguities
 
 - "current" means the active **Workspace** and its active **Session**. Its **Transcript** is what you read, on that **Session**'s **Model** and **Mode**.
 - "the client decides" means the **Operator** decides. The **Client** is the interface, not the person.
 - "a prompt running" means a **Session** has a **Run** in progress.
+- "verbose" and "what it is doing mid prompt" mean the **Work log** of a **Run**. The **Work log** stays in the **Transcript** after the **Run** finishes.
+- An edit in the **Desktop IDE** shows a short diff in the chat. The **Work log** shows that same short diff. The full **Change** still opens from its mark.
+- A **Desktop chat** on the **Client** used to hide thinking and tool steps. It now shows that chat's **Work log**.
+- A written **Desktop chat** used to receive only the **Prompt** or **Follow-up**, the reply, file attachment names, and open **Changes**. It now also receives the **Work log**, including answered **Agent questions** and answered **Plans**.
