@@ -203,7 +203,8 @@ _Avoid_: activity, tool log, progress, verbose output
 - A **Desktop chat** receives answered **Agent questions** and answered **Plans** with the **Work log**.
 - A **Work log** is part of the **Transcript**, so it survives a restart of the process on this PC. A **Run** that was in progress at the restart leaves its cut-off step marked Stopped.
 - A **Work log** keeps a rejected command, a failed step, and a step **Stop** cut off, each marked with that outcome.
-- A **Pending command** appears in the **Work log** while it waits. The pending card is still where the **Operator** answers. After the answer, the **Work log** marks it Allowed or Rejected.
+- Several **Pending commands** can wait in one **Run**. A later command does not cancel an earlier one. The pending card answers the first waiting command, then the next one. After the answer, the **Work log** marks it Allowed or Rejected.
+- **Allow for the session** also allows that same command if it is already waiting behind the card.
 - A **Desktop chat** opened on the **Client** shows that chat's **Work log** in its **Transcript**.
 - A **Desktop chat** receives the **Work log** of each written **Session**.
 - Continuing a **Desktop chat** on the **Client** gives the **Local agent** the spoken messages. The **Work log** stays for the **Operator** to read.

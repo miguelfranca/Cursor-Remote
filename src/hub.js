@@ -9,6 +9,7 @@ import { createCatalog } from "./catalog.js";
 import { continuationPrompt, createDesktopChats } from "./desktop-chats/index.js";
 import { createDesktopIde } from "./desktop-ide.js";
 import { runSendToPc, sendToPcOffered } from "./send-to-pc.js";
+import { createWaitQueue } from "./wait-queue.js";
 import { ideProjectDirectories } from "./ide-projects.js";
 import { currentText, remember, repairBaseline, restore } from "./changes.js";
 import { activityLabel, commandKey, isDeletion, isFileMutation, mutationAction, pathsFromTool, priorFromTool } from "./command-key.js";
@@ -55,7 +56,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
   let agentProcess = null;
   let starting = null;
   const runs = new Map();
-  const waits = new Map();
+  const waits = createWaitQueue();
   let saveTimer = null;
   let lastPublished = "";
   const liveSessions = new Set();
@@ -368,7 +369,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       run.stopped = true;
       stopOpenSteps(session);
       connection.cancel({ sessionId: session.id }).catch(() => {});
-      finishWait(session.id, { outcome: { outcome: "cancelled" } });
+      cancelWaits(session.id);
     },
     editQueued(id, text) {
       const item = queuedItem(activeSession(), id);
@@ -394,7 +395,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
         run.sendNowId = id;
         stopOpenSteps(session);
         if (connection) connection.cancel({ sessionId: session.id }).catch(() => {});
-        finishWait(session.id, { outcome: { outcome: "cancelled" } });
+        cancelWaits(session.id);
         publish();
         return;
       }
@@ -409,22 +410,17 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
         throw cause;
       }
     },
-    answerPermission(decision) {
+    answerPermission(decision, id) {
       const session = activeSession();
-      const waiter = session ? waits.get(session.id) : null;
+      const waiter = session ? waits.current(session.id) : null;
       if (!waiter || waiter.kind !== "command") throw new Error("Nothing is waiting.");
-      const optionKind = decision === "reject" ? "reject_once" : "allow_once";
-      if (decision === "allow-session" && session) {
-        session.allowances.push(waiter.key);
-        save();
-      }
-      const optionId = optionFor(waiter.options, optionKind);
-      markCommandAnswer(session, waiter.tool, decision);
-      finishWait(session.id, { outcome: { outcome: "selected", optionId } });
+      if (id && waiter.id !== id) throw new Error("That command is no longer waiting.");
+      answerCommand(session, waiter, decision);
+      allowQueuedCommands(session);
     },
     answerQuestion(body) {
       const session = activeSession();
-      const waiter = session ? waits.get(session.id) : null;
+      const waiter = session ? waits.current(session.id) : null;
       if (!waiter || waiter.kind !== "question") throw new Error("Nothing is waiting.");
       answerQuestion(session, body);
       if (waiter.source === "elicitation") {
@@ -437,7 +433,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
     },
     answerPlan(accepted) {
       const session = activeSession();
-      const waiter = session ? waits.get(session.id) : null;
+      const waiter = session ? waits.current(session.id) : null;
       if (!waiter || waiter.kind !== "plan") throw new Error("Nothing is waiting.");
       answerPlan(session, accepted);
       finishWait(session.id, accepted
@@ -544,7 +540,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
     const skills = listSkills(directory);
     const transcript = groupWorkLog(open.chat ? open.chat.messages : session ? desktop.transcript(session) : []);
     const run = session ? runs.get(session.id) : null;
-    const waiter = session ? waits.get(session.id) : null;
+    const waiter = session ? waits.current(session.id) : null;
     return {
       error,
       running: Boolean(run),
@@ -569,7 +565,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
         description,
         pinned: session?.pinned?.includes(name) ?? false,
       })),
-      pending: waiter?.view ?? null,
+      pending: waiter ? { ...waiter.view, id: waiter.id, waiting: waits.list(session.id).length } : null,
       queue: queueViews(session),
       changes: changeViews(open),
       sendToPc: sendToPcView(),
@@ -762,7 +758,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       if (run?.stopped || run?.failed) stopOpenSteps(session);
       else finishOpenSteps(session);
       runs.delete(session.id);
-      finishWait(session.id, { outcome: { outcome: "cancelled" } });
+      cancelWaits(session.id);
       const action = queueAfterRun(run);
       saveNow();
       publish();
@@ -849,7 +845,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       }
       runs.clear();
       liveSessions.clear();
-      for (const id of [...waits.keys()]) finishWait(id, { outcome: { outcome: "cancelled" } });
+      for (const id of waits.keys()) cancelWaits(id);
       error = "The agent process stopped.";
       publish();
     });
@@ -882,6 +878,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
     if (session) markCommandWaiting(session, tool);
     return waitFor(session, {
       kind: "command",
+      id: String(tool.toolCallId || tool.id || ""),
       key: described.key,
       tool,
       options: params.options,
@@ -1011,19 +1008,41 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
 
   function waitFor(session, pending) {
     if (!session) return Promise.resolve({ outcome: { outcome: "cancelled" } });
-    finishWait(session.id, { outcome: { outcome: "cancelled" } });
     return new Promise((resolve) => {
-      waits.set(session.id, { ...pending, resolve });
+      waits.add(session.id, { ...pending, resolve });
       publish();
     });
   }
 
   function finishWait(sessionId, value) {
-    const current = waits.get(sessionId);
+    const current = waits.take(sessionId);
     if (!current) return;
-    waits.delete(sessionId);
     current.resolve(value);
     publish();
+  }
+
+  function cancelWaits(sessionId) {
+    const pending = waits.takeAll(sessionId);
+    for (const waiter of pending) waiter.resolve({ outcome: { outcome: "cancelled" } });
+    if (pending.length) publish();
+  }
+
+  function answerCommand(session, waiter, decision) {
+    const optionKind = decision === "reject" ? "reject_once" : "allow_once";
+    if (decision === "allow-session") {
+      session.allowances.push(waiter.key);
+      save();
+    }
+    markCommandAnswer(session, waiter.tool, decision);
+    finishWait(session.id, { outcome: { outcome: "selected", optionId: optionFor(waiter.options, optionKind) } });
+  }
+
+  function allowQueuedCommands(session) {
+    while (true) {
+      const waiter = waits.current(session.id);
+      if (!waiter || waiter.kind !== "command" || !session.allowances?.includes(waiter.key)) return;
+      answerCommand(session, waiter, "allow-once");
+    }
   }
 
   function allow(options) {

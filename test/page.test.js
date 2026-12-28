@@ -17,6 +17,13 @@ test("client page uses Send to PC as the sign that the PC chat is behind", () =>
   assert.match(html, /connectEvents/);
 });
 
+test("client page answers the pending command that is on the card", () => {
+  const html = clientPage();
+  assert.match(html, /data-pending-id/);
+  assert.match(html, /commands waiting/);
+  assert.match(html, /id: target\.dataset\.pendingId/);
+});
+
 test("client page styles subagent cards and running shimmer", () => {
   const html = clientPage();
   assert.match(html, /work-task-title/);

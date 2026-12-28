@@ -1659,13 +1659,16 @@ function browserClient() {
     const pending = next.pending;
     if (!pending) return "";
     if (pending.kind === "command") {
+      const waiting = pending.waiting > 1 ? `<p class="eyebrow">${esc(String(pending.waiting))} commands waiting</p>` : "";
+      const pendingId = esc(pending.id || "");
       return `<h2>Pending command</h2>
+        ${waiting}
         ${pending.description ? `<p>${esc(pending.description)}</p>` : ""}
         <pre class="wrap">${esc(pending.label)}</pre>
         <div class="decision">
-          <button type="button" class="primary" data-decision="allow-once">Allow once</button>
-          <button type="button" class="reject" data-decision="reject">Reject</button>
-          <button type="button" class="quiet" data-decision="allow-session">Allow for the session</button>
+          <button type="button" class="primary" data-decision="allow-once" data-pending-id="${pendingId}">Allow once</button>
+          <button type="button" class="reject" data-decision="reject" data-pending-id="${pendingId}">Reject</button>
+          <button type="button" class="quiet" data-decision="allow-session" data-pending-id="${pendingId}">Allow for the session</button>
         </div>`;
     }
     if (pending.kind === "plan") {
@@ -1763,7 +1766,7 @@ function browserClient() {
         queueSignature = "";
         await post("/queue", { id: target.dataset.queueSave, text });
       }
-      else if (target.dataset.decision) await post("/permission", { decision: target.dataset.decision });
+      else if (target.dataset.decision) await post("/permission", { decision: target.dataset.decision, id: target.dataset.pendingId });
       else if (target.dataset.plan) await post("/plan", { accept: target.dataset.plan === "1" });
       else if (target.dataset.change) await post("/change", { path: target.dataset.path, action: target.dataset.change });
       else if (target.id === "accept-all") await post("/changes", { action: "accept" });

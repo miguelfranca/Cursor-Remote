@@ -96,7 +96,7 @@ async function route(request, response) {
   else if (url.pathname === "/queue") hub.editQueued(body.id, body.text ?? "");
   else if (url.pathname === "/queue-remove") hub.removeQueued(body.id);
   else if (url.pathname === "/stop") hub.stop();
-  else if (url.pathname === "/permission") hub.answerPermission(body.decision);
+  else if (url.pathname === "/permission") hub.answerPermission(body.decision, body.id);
   else if (url.pathname === "/question") hub.answerQuestion(body);
   else if (url.pathname === "/plan") hub.answerPlan(Boolean(body.accept));
   else if (url.pathname === "/mode") hub.setMode(body.mode);
