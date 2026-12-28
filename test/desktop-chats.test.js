@@ -290,6 +290,27 @@ test("a phone work log is written into the desktop chat and reads back", () => {
   assert.equal(thought.detail, "Check the tests.");
 });
 
+test("a phone edit step and its open change become one desktop edit", () => {
+  const { workspace, desktop } = seededStore();
+  const page = join(workspace, "page.js");
+  writeFileSync(page, "after\n");
+  const session = phoneSession({
+    ideChatId: templateChatId,
+    changes: { [page]: { existed: true, content: "before\n", touchedAt: 6000 } },
+    transcript: [
+      { role: "user", text: "Edit the page" },
+      { role: "step", id: "edit-1", kind: "edit", title: "Edited page.js", status: "completed", path: page },
+      { role: "change", path: page, action: "edit" },
+      { role: "assistant", text: "Edited." },
+    ],
+  });
+  assert.equal(desktop.write(workspace, session), true);
+  const edits = desktop.read(session.ideChatId).messages.filter((message) => message.kind === "edit" && message.path === page);
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].added, 1);
+  assert.equal(edits[0].removed, 1);
+});
+
 test("a phone session becomes a desktop chat once its exchanges finish", () => {
   const { workspace, storeFile, desktop } = seededStore();
   const session = phoneSession({

@@ -2,7 +2,6 @@ import { activityLabel, commandKey, isDeletion, isFileMutation, pathsFromTool } 
 import { diffParts, lineCounts } from "./diff.js";
 
 const OPEN = new Set(["running", "waiting"]);
-const SEARCH_KINDS = new Set(["search", "glob"]);
 
 export function applyThought(session, text) {
   const step = currentThought(session) ?? addStep(session, {
@@ -40,8 +39,8 @@ export function applySubagent(session, update) {
   closeThought(session);
   const id = `subagent-${update.sessionId}`;
   const existing = findStep(session, id);
-  const title = String(update.title || existing?.title || "Subagent").trim() || "Subagent";
-  const kindLabel = String(update.description || existing?.kindLabel || "Subagent").trim() || "Subagent";
+  const title = String(update.title || existing?.title || "Task").trim() || "Task";
+  const kindLabel = subagentKindLabel(update.description || existing?.kindLabel);
   const status = subagentStatus(update.state) || existing?.status || "running";
   const next = {
     id,
@@ -49,7 +48,8 @@ export function applySubagent(session, update) {
     title,
     kindLabel,
     status,
-    detail: existing?.detail || "",
+    activity: subagentActivity(status, update.activity || existing?.activity),
+    detail: "",
   };
   if (existing) {
     Object.assign(existing, next);
@@ -59,28 +59,20 @@ export function applySubagent(session, update) {
 }
 
 export function markCommandWaiting(session, tool) {
-  const step = applyTool(session, { ...tool, status: "pending" }) || addStep(session, toolStep(tool));
+  const step = applyTool(session, { ...tool, status: "pending" });
+  if (!step) return null;
   step.status = "waiting";
   step.description = commandDescription(tool) || step.description;
-  step.title = commandTitle({ ...tool, raw: step.raw, description: step.description }, "Waiting");
-  return step;
+  return retitleCommand(step);
 }
 
 export function markCommandAnswer(session, tool, decision) {
   const id = String(tool?.toolCallId || "");
   const step = (id && findStep(session, id)) || lastOpen(session, "command");
   if (!step) return null;
-  const source = { ...(tool || step), raw: tool?.rawInput || step.raw, description: commandDescription(tool) || step.description };
-  if (decision === "reject") {
-    step.status = "rejected";
-    step.description = source.description;
-    step.title = commandTitle(source, "Rejected");
-    return step;
-  }
-  step.status = "running";
-  step.description = source.description;
-  step.title = commandTitle(source, "Running");
-  return step;
+  step.description = commandDescription(tool) || step.description;
+  step.status = decision === "reject" ? "rejected" : "running";
+  return retitleCommand(step);
 }
 
 export function addQuestion(session, view) {
@@ -124,14 +116,12 @@ export function answerPlan(session, accepted) {
   return step;
 }
 
-export function stopOpenSteps(session, status = "stopped") {
+export function stopOpenSteps(session) {
   closeThought(session);
   for (const message of session.transcript ?? []) {
     if (message.role !== "step" || !OPEN.has(message.status)) continue;
-    message.status = status;
-    if (message.kind === "command" && status === "stopped") {
-      message.title = commandTitle(message, "Stopped");
-    }
+    message.status = "stopped";
+    retitleCommand(message);
   }
 }
 
@@ -141,9 +131,7 @@ export function finishOpenSteps(session) {
     if (message.role !== "step") continue;
     if (message.status === "running") message.status = "completed";
     if (message.status === "waiting") message.status = "stopped";
-    if (message.kind === "command" && message.status === "completed") {
-      message.title = commandTitle(message, "Ran");
-    }
+    retitleCommand(message);
   }
 }
 
@@ -154,7 +142,7 @@ export function groupWorkLog(messages) {
   let heldThink = [];
   const flushExplore = () => {
     if (!explore.length) return;
-    grouped.push(explore.length === 1 && !isExploration(explore[0]) ? explore[0] : explorationGroup(explore));
+    grouped.push(explorationGroup(explore));
     explore = [];
   };
   const flushTools = () => {
@@ -239,8 +227,6 @@ export function desktopStep(header, bubble) {
       title: editTitle(action, path, status),
       status,
       path,
-      ...(numberish(header.grouping?.editLinesAdded) != null ? { added: numberish(header.grouping.editLinesAdded) } : {}),
-      ...(numberish(header.grouping?.editLinesRemoved) != null ? { removed: numberish(header.grouping.editLinesRemoved) } : {}),
     };
   }
   if (toolCase === "shellToolCall") {
@@ -251,7 +237,7 @@ export function desktopStep(header, bubble) {
       role: "step",
       id: header.bubbleId,
       kind: "command",
-      title: commandTitle({ rawInput: { command }, description }, status === "completed" ? "Ran" : statusLabel(status)),
+      title: commandTitle({ rawInput: { command }, description }, statusLabel(status)),
       status,
       detail: typeof result?.output === "string" ? result.output : detailText(result),
       description,
@@ -259,15 +245,17 @@ export function desktopStep(header, bubble) {
     };
   }
   if (toolCase === "taskToolCall") {
+    const taskStatus = header.grouping.taskStatus === "success" ? "completed" : status;
     return {
       bubbleId: header.bubbleId,
       role: "step",
       id: header.bubbleId,
       kind: "subagent",
-      title: params.description || "Subagent",
-      kindLabel: params.subagentType || params.kind || "Explorer",
-      status: header.grouping.taskStatus === "success" ? "completed" : status,
-      detail: detailText(result),
+      title: params.description || "Task",
+      kindLabel: subagentKindLabel(params.subagentType || params.kind || params.name),
+      status: taskStatus,
+      activity: subagentActivity(taskStatus),
+      detail: "",
     };
   }
   if (toolCase === "askQuestionToolCall") {
@@ -295,7 +283,7 @@ export function desktopStep(header, bubble) {
       role: "step",
       id: header.bubbleId,
       kind: "mcp",
-      title: toolName,
+      title: toolCase === "getMcpToolsToolCall" ? `Looked up ${toolName}` : toolName,
       status,
       detail: detailText(result),
     };
@@ -350,7 +338,7 @@ function toolStep(tool, existing = null) {
   const status = existing?.status === "waiting" && tool.status !== "completed" && tool.status !== "failed" && tool.status !== "cancelled"
     ? "waiting"
     : stepStatus(tool.status, existing?.status);
-  const detail = toolDetail(tool) || existing?.detail || "";
+  const detail = kind === "subagent" ? "" : toolDetail(tool) || existing?.detail || "";
   const title = stepTitle({
     ...tool,
     rawInput: raw,
@@ -361,6 +349,7 @@ function toolStep(tool, existing = null) {
     description: tool.description || existing?.description,
   });
   const preview = kind === "edit" || kind === "delete" ? previewFromTool(tool, path, existing) : null;
+  const description = kind === "command" ? commandDescription({ ...tool, rawInput: raw }) || existing?.description : "";
   return {
     id: String(tool.toolCallId || existing?.id || `tool-${Date.now()}`),
     role: "step",
@@ -371,23 +360,20 @@ function toolStep(tool, existing = null) {
     path,
     raw,
     kindLabel: kind === "subagent" ? subagentKind(tool, existing) : undefined,
-    ...(kind === "command" && (commandDescription({ ...tool, rawInput: raw }) || existing?.description)
-      ? { description: commandDescription({ ...tool, rawInput: raw }) || existing.description }
-      : {}),
+    activity: kind === "subagent" ? subagentActivity(status, existing?.activity) : undefined,
+    ...(description ? { description } : {}),
     ...(preview?.added ?? existing?.added) != null ? { added: preview?.added ?? existing.added } : {},
     ...(preview?.removed ?? existing?.removed) != null ? { removed: preview?.removed ?? existing.removed } : {},
     ...(preview?.lines ?? existing?.lines) ? { lines: preview?.lines ?? existing.lines } : {},
   };
 }
 
-export function attachEditPreview(step, before, after, counts = {}) {
-  if (!step) return step;
+export function attachEditPreview(step, before, after) {
   const preview = editPreview(before, after);
-  if (counts.added != null) step.added = counts.added;
-  else if (preview) step.added = preview.added;
-  if (counts.removed != null) step.removed = counts.removed;
-  else if (preview) step.removed = preview.removed;
-  if (preview?.lines?.length) step.lines = preview.lines;
+  if (!preview) return step;
+  step.added = preview.added;
+  step.removed = preview.removed;
+  if (preview.lines?.length) step.lines = preview.lines;
   return step;
 }
 
@@ -456,12 +442,19 @@ function stepTitle(tool) {
   if (tool.kind === "edit") return editTitle("edit", tool.path, tool.status);
   if (tool.kind === "delete") return editTitle("delete", tool.path, tool.status);
   if (tool.kind === "move") return file ? `${tool.status === "running" ? "Moving" : "Moved"} ${file}` : "Moved";
-  if (tool.kind === "command") return commandTitle(tool, tool.status === "waiting" ? "Waiting" : tool.status === "rejected" ? "Rejected" : tool.status === "running" ? "Running" : tool.status === "stopped" ? "Stopped" : tool.status === "failed" ? "Failed" : "Ran");
+  if (tool.kind === "command") return commandTitle(tool, statusLabel(tool.status));
   if (tool.kind === "mcp") {
     const raw = tool.rawInput && typeof tool.rawInput === "object" ? tool.rawInput : {};
-    return mcpDisplayName(raw, raw, tool.title || tool.name);
+    const name = mcpDisplayName(raw, raw, tool.title || tool.name);
+    return /get_mcp_tools/i.test(`${tool.name || ""} ${tool.title || ""}`) ? `Looked up ${name}` : name;
   }
-  if (tool.kind === "subagent") return String(tool.title || "Subagent");
+  if (tool.kind === "subagent") {
+    const raw = tool.rawInput && typeof tool.rawInput === "object" ? tool.rawInput : {};
+    const described = String(raw.description || tool.description || "").trim();
+    if (described) return described;
+    const title = String(tool.title || "").trim();
+    return title && !/^task$/i.test(title) ? title : "Task";
+  }
   if (tool.kind === "think") return "Thinking";
   return activityLabel(tool);
 }
@@ -594,7 +587,33 @@ function subagentStatus(state) {
 
 function subagentKind(tool, existing) {
   const raw = tool.rawInput && typeof tool.rawInput === "object" ? tool.rawInput : {};
-  return raw.subagentType || raw.kind || existing?.kindLabel || "Explorer";
+  return subagentKindLabel(raw.subagentType || raw.kind || raw.name || existing?.kindLabel);
+}
+
+export function subagentKindLabel(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "Explorer";
+  const key = raw.replace(/[\s_-]/g, "").toLowerCase();
+  if (key === "explore" || key === "explorer") return "Explorer";
+  if (key === "generalpurpose" || key === "agent") return "Agent";
+  if (key === "cursorguide" || key === "guide") return "Guide";
+  if (key === "bestofnrunner") return "Best of N";
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
+export function subagentActivity(status, current) {
+  if (status === "running" || status === "waiting") {
+    const text = String(current || "").trim();
+    return text && !/^(completed|error|stopped|generating)$/i.test(text) ? text : "Generating";
+  }
+  if (status === "failed") return "Error";
+  if (status === "stopped") return "Stopped";
+  return "Completed";
+}
+
+function retitleCommand(step) {
+  if (step?.kind === "command") step.title = commandTitle(step, statusLabel(step.status));
+  return step;
 }
 
 function commandTitle(tool, verb) {

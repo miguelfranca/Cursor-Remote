@@ -198,7 +198,7 @@ _Avoid_: activity, tool log, progress, verbose output
 - Thinking appears in the **Work log**. Thought text stays closed until the **Operator** opens it.
 - A **Work log** step shows its title. A command shows its short description. Command output, search hits, and thought text open if the **Operator** expands that step.
 - The **Work log** groups exploration the way the **Desktop IDE** does. A specific read stays its own line.
-- A subagent task appears in the **Work log** as a nested task with its title, kind, and outcome.
+- A subagent task appears in the **Work log** as a nested task with its title, kind, and current activity or outcome. While a step is running, its text shimmers.
 - An answered **Agent question** and an answered **Plan** stay in the **Work log**, with the answer.
 - A **Desktop chat** receives answered **Agent questions** and answered **Plans** with the **Work log**.
 - A **Work log** is part of the **Transcript**, so it survives a restart of the process on this PC. A **Run** that was in progress at the restart leaves its cut-off step marked Stopped.

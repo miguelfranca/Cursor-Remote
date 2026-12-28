@@ -426,12 +426,11 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       const session = activeSession();
       const waiter = session ? waits.get(session.id) : null;
       if (!waiter || waiter.kind !== "question") throw new Error("Nothing is waiting.");
+      answerQuestion(session, body);
       if (waiter.source === "elicitation") {
-        answerQuestion(session, body);
         finishWait(session.id, body.skip ? { action: "cancel" } : { action: "decline" });
         return;
       }
-      answerQuestion(session, body);
       finishWait(session.id, body.skip
         ? { outcome: { outcome: "skipped" } }
         : { outcome: { outcome: "answered", answers: body.answers } });
@@ -877,7 +876,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
     const described = commandKey(tool);
     if (!described) return allow(params.options);
     if (session?.allowances?.includes(described.key)) {
-      if (session) markCommandAnswer(session, tool, "allow-once");
+      markCommandAnswer(session, tool, "allow-once");
       return allow(params.options);
     }
     if (session) markCommandWaiting(session, tool);
@@ -889,7 +888,6 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       view: {
         kind: "command",
         label: described.label,
-        title: tool.title || described.label,
         description: tool.rawInput?.description || tool.rawInput?.commandDescription || "",
       },
     });

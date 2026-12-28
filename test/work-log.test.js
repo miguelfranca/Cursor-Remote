@@ -6,6 +6,7 @@ import {
   answerPlan,
   answerQuestion,
   applyThought,
+  applySubagent,
   applyTool,
   desktopStep,
   editPreview,
@@ -157,4 +158,46 @@ test("desktop tool bubbles become work log steps", () => {
   assert.equal(step.kind, "subagent");
   assert.equal(step.title, "Pass 1: simplify last commit");
   assert.equal(step.kindLabel, "Explorer");
+  assert.equal(step.activity, "Completed");
+});
+
+test("desktop explore tasks use the Explorer kind and a Task lookup stays distinct", () => {
+  const task = desktopStep(
+    { bubbleId: "t2", grouping: { capabilityType: 15, toolCallCase: "taskToolCall", toolFormerStatus: "loading" } },
+    { toolFormerData: { params: JSON.stringify({ description: "Find dead and duplicate code", subagentType: "explore" }) } },
+  );
+  const lookup = desktopStep(
+    { bubbleId: "m3", grouping: { capabilityType: 15, toolCallCase: "getMcpToolsToolCall", toolFormerStatus: "completed" } },
+    { toolFormerData: { name: "get_mcp_tools", rawArgs: JSON.stringify({ toolName: "Task" }) } },
+  );
+  assert.equal(task.kindLabel, "Explorer");
+  assert.equal(task.activity, "Generating");
+  assert.equal(lookup.title, "Looked up Task");
+});
+
+test("a live Task tool uses the subagent description", () => {
+  const chat = session();
+  applyTool(chat, {
+    toolCallId: "task-1",
+    title: "Task",
+    status: "in_progress",
+    rawInput: { description: "Find overcomplex Work log code", subagentType: "explore" },
+  });
+  assert.equal(chat.transcript[0].kind, "subagent");
+  assert.equal(chat.transcript[0].title, "Find overcomplex Work log code");
+  assert.equal(chat.transcript[0].kindLabel, "Explorer");
+  assert.equal(chat.transcript[0].activity, "Generating");
+});
+
+test("a subagent update keeps the live activity line", () => {
+  const chat = session();
+  applySubagent(chat, {
+    sessionId: "child-1",
+    title: "Find dead and duplicate code",
+    description: "explore",
+    state: "running",
+    activity: "Reading last commit files",
+  });
+  assert.equal(chat.transcript[0].kindLabel, "Explorer");
+  assert.equal(chat.transcript[0].activity, "Reading last commit files");
 });

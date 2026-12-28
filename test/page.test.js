@@ -17,6 +17,13 @@ test("client page uses Send to PC as the sign that the PC chat is behind", () =>
   assert.match(html, /connectEvents/);
 });
 
+test("client page styles subagent cards and running shimmer", () => {
+  const html = clientPage();
+  assert.match(html, /work-task-title/);
+  assert.match(html, /work-shimmer/);
+  assert.match(html, /Generating/);
+});
+
 test("client page links the installable manifest", () => {
   const html = clientPage();
   assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest\?v=2">/);

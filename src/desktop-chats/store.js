@@ -3,7 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readFields } from "./protobuf.js";
-import { attachEditPreview, desktopStep } from "../work-log.js";
+import { attachEditPreview, desktopStep, subagentActivity } from "../work-log.js";
 
 export const USER_BUBBLE = 1;
 export const ASSISTANT_BUBBLE = 2;
@@ -12,6 +12,7 @@ const FILE_TOOL_ACTIONS = { editToolCall: "edit", deleteToolCall: "delete" };
 const HEADER_CHUNK_PREFIX = "composerConvHeaders:";
 const HEADER_CHUNK_PAD = 6;
 const previewCache = new Map();
+const readingChats = new Set();
 
 export function openStore(storeFile, { readOnly }) {
   if (!existsSync(storeFile)) return null;
@@ -106,6 +107,16 @@ export function writeConversationHeaders(database, chatId, record, headers) {
 }
 
 export function readChat(database, chatId) {
+  if (!chatId || readingChats.has(chatId)) return readingChats.has(chatId) ? { messages: [] } : null;
+  readingChats.add(chatId);
+  try {
+    return readChatMessages(database, chatId);
+  } finally {
+    readingChats.delete(chatId);
+  }
+}
+
+function readChatMessages(database, chatId) {
   const record = readRecord(database, chatId);
   const headers = conversationHeaders(database, chatId, record);
   if (!headers) return null;
@@ -126,8 +137,10 @@ export function readChat(database, chatId) {
     const { bubbleId } = header;
     const bubble = bubbles.get(bubbleId);
     const step = desktopStep(header, bubble);
+    const result = parseJson(bubble?.toolFormerData?.result);
     if (step) {
-      if (step.kind === "edit" || step.kind === "delete") fillEditPreview(database, header, bubble, step);
+      if (step.kind === "edit" || step.kind === "delete") fillEditPreview(database, header, result, step);
+      if (step.kind === "subagent") fillSubagentActivity(database, bubble, step);
       messages.push(step);
     }
     const toolAction = fileToolAction(header);
@@ -135,7 +148,7 @@ export function readChat(database, chatId) {
       const path = header.grouping.toolDisplayPath;
       editTimes[header.grouping.toolCallId] = Date.parse(header.createdAt) || 0;
       if (toolAction === "edit") {
-        const before = editBefore(database, bubble);
+        const before = contentText(database, result?.beforeContentId);
         if (before !== undefined) editBaselines[header.grouping.toolCallId] = before;
       }
       const action = toolAction === "edit" && createdFiles.has(pathToFileURL(path).href) ? "create" : toolAction;
@@ -155,13 +168,23 @@ export function readChat(database, chatId) {
   return { messages, editTimes, createdFiles, editBaselines };
 }
 
-function editBefore(database, bubble) {
-  const result = parseJson(bubble?.toolFormerData?.result);
-  return contentText(database, result?.beforeContentId);
+function fillSubagentActivity(database, bubble, step) {
+  if (step.status !== "running" && step.status !== "waiting") {
+    step.activity = subagentActivity(step.status);
+    return;
+  }
+  const additional = parseJson(bubble?.toolFormerData?.additionalData) || bubble?.toolFormerData?.additionalData || {};
+  const child = typeof additional.subagentComposerId === "string" ? readChat(database, additional.subagentComposerId) : null;
+  const last = [...(child?.messages || [])].reverse().find((message) =>
+    message.role === "step"
+    && message.kind !== "think"
+    && message.title
+    && message.title !== "update_current_step",
+  );
+  step.activity = subagentActivity(step.status, last?.activity || last?.title);
 }
 
-function fillEditPreview(database, header, bubble, step) {
-  const result = parseJson(bubble?.toolFormerData?.result);
+function fillEditPreview(database, header, result, step) {
   const beforeId = result?.beforeContentId;
   const afterId = result?.afterContentId;
   const key = `${beforeId || ""}:${afterId || ""}`;

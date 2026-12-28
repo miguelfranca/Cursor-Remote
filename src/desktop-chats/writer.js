@@ -239,12 +239,16 @@ function buildExchanges(database, { chatId, workspaceId, exchanges, fileChanges,
       }
       flushAssistant();
       if (item.role === "step") {
+        const change = (item.kind === "edit" || item.kind === "delete") && item.path
+          ? fileChanges.find((candidate) => candidate.path === item.path && candidate.exchangeIndex === exchangeIndex)
+          : null;
+        if (change) {
+          addFileChange(change);
+          continue;
+        }
         const written = writeWorkStep(database, { chatId, step: item, source: sources.assistant.bubble, time });
         built.headers.push(written.header);
         built.ranges[written.header.bubbleId] = [0, 0];
-        if ((item.kind === "edit" || item.kind === "delete") && item.path) {
-          addFileChange(fileChanges.find((change) => change.path === item.path && change.exchangeIndex === exchangeIndex));
-        }
         continue;
       }
       if (item.role === "change") {
@@ -279,12 +283,13 @@ function writeWorkStep(database, { chatId, step, source, time }) {
     bubble.thinkingStyle = 1;
   } else {
     const toolCallId = step.id || `toolu_remote_${randomUUID().replaceAll("-", "")}`;
+    const toolStatus = step.status === "failed" ? "error" : step.status === "rejected" ? "rejected" : step.status === "stopped" ? "cancelled" : "completed";
     bubble.toolFormerData = {
       tool: shape.tool,
       toolIndex: 0,
       modelCallId: "",
       toolCallId,
-      status: step.status === "failed" ? "error" : step.status === "rejected" ? "rejected" : step.status === "stopped" ? "cancelled" : "completed",
+      status: toolStatus,
       name: shape.name,
       params: JSON.stringify(shape.params),
       result: JSON.stringify(shape.result ? { output: shape.result } : {}),
@@ -300,7 +305,7 @@ function writeWorkStep(database, { chatId, step, source, time }) {
         isRenderable: true,
         capabilityType: 15,
         toolFormerTool: shape.tool,
-        toolFormerStatus: step.status === "failed" ? "error" : step.status === "rejected" ? "rejected" : step.status === "stopped" ? "cancelled" : "completed",
+        toolFormerStatus: bubble.toolFormerData.status,
         toolCallId: bubble.toolFormerData.toolCallId,
         toolCallCase: shape.toolCallCase,
         ...(shape.path ? { toolDisplayPath: shape.path } : {}),

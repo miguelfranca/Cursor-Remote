@@ -488,7 +488,7 @@ export function clientPage() {
       color: #9a9a9a;
       font-size: 0.8rem;
     }
-    .work-step pre, .work-group pre, .work-child pre {
+    .work-step pre, .work-child pre {
       margin: 0.15rem 0 0.4rem;
       padding: 0.55rem 0.7rem;
       border-radius: 0.7rem;
@@ -500,6 +500,95 @@ export function clientPage() {
     }
     .work-child {
       padding-left: 0.75rem;
+    }
+    .work-task {
+      width: 100%;
+      min-width: 0;
+      margin: 0.15rem 0;
+      padding: 0.4rem 0.15rem;
+      color: #ececec;
+    }
+    .work-task-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.55rem;
+      min-width: 0;
+    }
+    .work-task-icon {
+      flex: 0 0 auto;
+      width: 0.85rem;
+      height: 0.85rem;
+      margin-top: 0.28rem;
+      border: 1.5px solid #8a8a8a;
+      border-radius: 0.2rem;
+      box-sizing: border-box;
+    }
+    .work-task.is-running .work-task-icon {
+      border-color: #3a3a3a;
+      border-top-color: #f2f2f2;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+    .work-task.is-error .work-task-icon {
+      border-color: #ff7b72;
+    }
+    .work-task-main {
+      min-width: 0;
+      display: grid;
+      gap: 0.08rem;
+    }
+    .work-task-head {
+      display: flex;
+      align-items: baseline;
+      gap: 0.45rem;
+      min-width: 0;
+    }
+    .work-task-title {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 600;
+    }
+    .work-task .kind, .work-task-activity {
+      color: #9a9a9a;
+      font-size: 0.8rem;
+    }
+    .work-task .kind {
+      flex: 0 0 auto;
+    }
+    .work-task-activity {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .work-shimmer {
+      background-image: linear-gradient(90deg, #9a9a9a 0%, #f4f4f4 42%, #9a9a9a 84%);
+      background-size: 220% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: work-shimmer 1.5s linear infinite;
+    }
+    .work-task-title.work-shimmer {
+      background-image: linear-gradient(90deg, #c8c8c8 0%, #ffffff 42%, #c8c8c8 84%);
+    }
+    @keyframes work-shimmer {
+      from { background-position: 100% 0; }
+      to { background-position: -100% 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .work-shimmer, .work-task.is-running .work-task-icon {
+        animation: none;
+      }
+      .work-shimmer {
+        color: inherit;
+        background: none;
+      }
+    }
+    @media (max-width: 799px) {
+      .work-task { padding: 0.28rem 0; }
+      .work-task-title, .work-task-activity { white-space: normal; }
     }
     .work-edit {
       width: 100%;
@@ -1487,9 +1576,10 @@ function browserClient() {
   function workGroupHtml(group) {
     const open = expandedSteps.has(group.id);
     const kids = open ? (group.steps || []).map((step) => workStepHtml(step, true)).join("") : "";
+    const running = group.status === "running" ? " work-shimmer" : "";
     return `<div class="work-group">
       <button type="button" data-expand-step="${esc(group.id)}">
-        <span>${esc(group.title)}</span>
+        <span class="${running.trim()}">${esc(group.title)}</span>
         ${statusHtml(group.status, group.kind)}
       </button>
       ${kids}
@@ -1498,16 +1588,36 @@ function browserClient() {
 
   function workStepHtml(step, nested = false) {
     if (step.kind === "edit" || step.kind === "delete") return workEditHtml(step);
+    if (step.kind === "subagent") return workTaskHtml(step);
     const open = expandedSteps.has(step.id);
     const command = step.kind === "command" ? step.raw?.command : "";
     const detail = [command, step.detail, step.answer].filter(Boolean).join("\n\n");
     const canOpen = Boolean(detail);
-    const kind = step.kind === "subagent" ? `<span class="kind">${esc(step.kindLabel || "Explorer")}</span>` : "";
     const body = open && detail ? `<pre>${esc(detail)}</pre>` : "";
-    const title = `<span>${esc(step.title)}</span>${kind}${statusHtml(step.status, step.kind)}`;
+    const shimmer = step.status === "running" || step.status === "waiting" ? "work-shimmer" : "";
+    const title = `<span class="${shimmer}">${esc(step.title)}</span>${statusHtml(step.status, step.kind)}`;
     return `<div class="${nested ? "work-child" : "work-step"}">
       ${canOpen ? `<button type="button" data-expand-step="${esc(step.id)}">${title}</button>` : `<div>${title}</div>`}
       ${body}
+    </div>`;
+  }
+
+  function workTaskHtml(step) {
+    const running = step.status === "running" || step.status === "waiting";
+    const failed = step.status === "failed";
+    const activity = step.activity || (running ? "Generating" : step.status === "failed" ? "Error" : step.status === "stopped" ? "Stopped" : "Completed");
+    const shimmer = running ? " work-shimmer" : "";
+    return `<div class="work-task${running ? " is-running" : ""}${failed ? " is-error" : ""}">
+      <div class="work-task-row">
+        <span class="work-task-icon" aria-hidden="true"></span>
+        <span class="work-task-main">
+          <span class="work-task-head">
+            <span class="work-task-title${shimmer}">${esc(step.title || "Task")}</span>
+            <span class="kind">${esc(step.kindLabel || "Explorer")}</span>
+          </span>
+          <span class="work-task-activity${shimmer}">${esc(activity)}</span>
+        </span>
+      </div>
     </div>`;
   }
 
@@ -1534,7 +1644,6 @@ function browserClient() {
   }
 
   function statusHtml(status, kind) {
-    if (kind === "subagent" && status === "completed") return `<span class="status">Completed</span>`;
     if (!status || status === "completed" || status === "running") return "";
     const label = status === "waiting" ? "Waiting" : status === "failed" ? "Failed" : status === "stopped" ? "Stopped" : status === "rejected" ? "Rejected" : status;
     return `<span class="status">${esc(label)}</span>`;
