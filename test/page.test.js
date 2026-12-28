@@ -29,6 +29,16 @@ test("client page styles subagent cards and running shimmer", () => {
   assert.match(html, /work-task-title/);
   assert.match(html, /work-shimmer/);
   assert.match(html, /Generating/);
+  assert.match(html, /opacity: 0\.38/);
+  assert.doesNotMatch(html, /color: transparent/);
+});
+
+test("client page shows one live run indication", () => {
+  const html = clientPage();
+  assert.match(html, /id="run-status"/);
+  assert.match(html, /hasLiveWork/);
+  assert.match(html, /liveThoughtIndex/);
+  assert.doesNotMatch(html, /class="activity"/);
 });
 
 test("client page links the installable manifest", () => {

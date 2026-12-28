@@ -563,27 +563,22 @@ export function clientPage() {
       white-space: nowrap;
     }
     .work-shimmer {
-      background-image: linear-gradient(90deg, #9a9a9a 0%, #f4f4f4 42%, #9a9a9a 84%);
-      background-size: 220% 100%;
-      -webkit-background-clip: text;
-      background-clip: text;
-      color: transparent;
-      animation: work-shimmer 1.5s linear infinite;
+      color: #f2f2f2;
+      animation: work-shimmer 1.35s ease-in-out infinite;
     }
     .work-task-title.work-shimmer {
-      background-image: linear-gradient(90deg, #c8c8c8 0%, #ffffff 42%, #c8c8c8 84%);
+      color: #ffffff;
     }
     @keyframes work-shimmer {
-      from { background-position: 100% 0; }
-      to { background-position: -100% 0; }
+      0%, 100% { opacity: 0.38; }
+      50% { opacity: 1; }
     }
     @media (prefers-reduced-motion: reduce) {
       .work-shimmer, .work-task.is-running .work-task-icon {
         animation: none;
       }
       .work-shimmer {
-        color: inherit;
-        background: none;
+        opacity: 1;
       }
     }
     @media (max-width: 799px) {
@@ -1045,17 +1040,6 @@ export function clientPage() {
       min-height: 1.4rem;
     }
     .run-status[hidden] { display: none !important; }
-    .activity {
-      align-self: start;
-      display: flex;
-      align-items: center;
-      gap: 0.65rem;
-      max-width: min(100%, 36rem);
-      padding: 0.55rem 0.15rem;
-      color: #d8d8d8;
-      font-size: 0.95rem;
-      font-weight: 550;
-    }
     .spinner {
       flex: 0 0 auto;
       width: 0.95rem;
@@ -1383,7 +1367,9 @@ function browserClient() {
     $("stop").hidden = !showRun || next.stoppable === false;
     const status = $("run-status");
     const statusLabel = $("run-status-label");
-    status.hidden = !showRun || Boolean(next.pending);
+    const liveThought = liveThoughtIndex(next.transcript, showRun ? next.activity : null);
+    const liveWork = hasLiveWork(next.transcript) || liveThought >= 0;
+    status.hidden = !showRun || Boolean(next.pending) || liveWork;
     statusLabel.textContent = next.activity || "Working";
     $("attach").disabled = false;
     $("file").disabled = false;
@@ -1439,17 +1425,11 @@ function browserClient() {
     const stick = transcriptBox.scrollHeight - transcriptBox.scrollTop - transcriptBox.clientHeight < 48;
     const transcript = composingNew
       ? '<p class="hint">New chat. Send a message to start it.</p>'
-      : transcriptHtml(next.transcript) || (active ? '<p class="hint">Send a message.</p>' : '<p class="hint">Choose a workspace to begin.</p>');
-    const activity = showRun && !next.pending && next.activity
-      ? `<div class="activity" role="status" aria-live="polite">
-          <span class="spinner" aria-hidden="true"></span>
-          <span class="activity-dots">${esc(next.activity)}</span>
-        </div>`
-      : "";
+      : transcriptHtml(next.transcript, liveThought) || (active ? '<p class="hint">Send a message.</p>' : '<p class="hint">Choose a workspace to begin.</p>');
     const desktopNote = !composingNew && next.desktopStatus?.state === "refused"
       ? `<p class="desktop-note" role="status">${esc(`This conversation is saved here. It was not added to the desktop chat: ${next.desktopStatus.reason}`)}</p>`
       : "";
-    $("transcript").innerHTML = transcript + activity + desktopNote;
+    $("transcript").innerHTML = transcript + desktopNote;
 
     const shownMode = composingNew ? (next.preferredMode || next.mode) : next.mode;
     $("mode").innerHTML = next.modes.map((mode) =>
@@ -1527,7 +1507,7 @@ function browserClient() {
     growText();
   }
 
-  function transcriptHtml(messages) {
+  function transcriptHtml(messages, liveThought = -1) {
     const parts = [];
     let log = [];
     const flush = () => {
@@ -1535,13 +1515,13 @@ function browserClient() {
       parts.push(`<div class="work-log">${log.join("")}</div>`);
       log = [];
     };
-    for (const message of messages ?? []) {
+    for (const [index, message] of (messages ?? []).entries()) {
       if (message.role === "group") {
         log.push(workGroupHtml(message));
         continue;
       }
       if (message.role === "step") {
-        log.push(workStepHtml(message));
+        log.push(workStepHtml(message, false, index === liveThought));
         continue;
       }
       flush();
@@ -1573,6 +1553,29 @@ function browserClient() {
     return parts.join("");
   }
 
+  function liveThoughtIndex(messages, activity) {
+    if (activity !== "Thinking") return -1;
+    for (let index = (messages ?? []).length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (message.role === "user" || message.role === "assistant") return -1;
+      if (message.role === "step" && message.kind === "think") return index;
+      if (message.role === "step" || message.role === "group") return -1;
+    }
+    return -1;
+  }
+
+  function hasLiveWork(messages) {
+    for (const message of messages ?? []) {
+      if ((message.role === "step" || message.role === "group") && (message.status === "running" || message.status === "waiting")) {
+        return true;
+      }
+      if (message.role === "group" && (message.steps || []).some((step) => step.status === "running" || step.status === "waiting")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function workGroupHtml(group) {
     const open = expandedSteps.has(group.id);
     const kids = open ? (group.steps || []).map((step) => workStepHtml(step, true)).join("") : "";
@@ -1586,7 +1589,7 @@ function browserClient() {
     </div>`;
   }
 
-  function workStepHtml(step, nested = false) {
+  function workStepHtml(step, nested = false, animate = false) {
     if (step.kind === "edit" || step.kind === "delete") return workEditHtml(step);
     if (step.kind === "subagent") return workTaskHtml(step);
     const open = expandedSteps.has(step.id);
@@ -1594,7 +1597,7 @@ function browserClient() {
     const detail = [command, step.detail, step.answer].filter(Boolean).join("\n\n");
     const canOpen = Boolean(detail);
     const body = open && detail ? `<pre>${esc(detail)}</pre>` : "";
-    const shimmer = step.status === "running" || step.status === "waiting" ? "work-shimmer" : "";
+    const shimmer = step.status === "running" || step.status === "waiting" || animate ? "work-shimmer" : "";
     const title = `<span class="${shimmer}">${esc(step.title)}</span>${statusHtml(step.status)}`;
     return `<div class="${nested ? "work-child" : "work-step"}">
       ${canOpen ? `<button type="button" data-expand-step="${esc(step.id)}">${title}</button>` : `<div>${title}</div>`}
