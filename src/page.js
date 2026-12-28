@@ -1145,13 +1145,6 @@ function browserClient() {
     return "";
   }
 
-  function desktopNoteText(status) {
-    if (status.state === "refused") {
-      return `This conversation is saved here. It was not added to the desktop chat: ${status.reason}`;
-    }
-    return "";
-  }
-
   function render(next) {
     state = next;
     const openRunning = Boolean(next.running);
@@ -1254,7 +1247,7 @@ function browserClient() {
         </div>`
       : "";
     const desktopNote = !composingNew && next.desktopStatus?.state === "refused"
-      ? `<p class="desktop-note" role="status">${esc(desktopNoteText(next.desktopStatus))}</p>`
+      ? `<p class="desktop-note" role="status">${esc(`This conversation is saved here. It was not added to the desktop chat: ${next.desktopStatus.reason}`)}</p>`
       : "";
     $("transcript").innerHTML = transcript + activity + desktopNote;
 

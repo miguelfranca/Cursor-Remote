@@ -187,7 +187,7 @@ export function createDesktopChats({
       }
       session.desktopRefused = null;
       chatCache.delete(written.chatId);
-      retireHostSession(written.chatId, hostSessionsDir ? { sessionsDir: hostSessionsDir } : {});
+      retireHostSession(written.chatId, { sessionsDir: hostSessionsDir });
       return true;
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : String(cause);

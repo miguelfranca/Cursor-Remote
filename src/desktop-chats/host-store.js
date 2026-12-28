@@ -5,10 +5,6 @@ import { basename, join } from "node:path";
 const DEFAULT_SESSIONS_DIR = join(homedir(), ".grok", "agent-host-daemon", "sessions");
 const HOST_DAEMON_BINARY = "grok-agents";
 
-export function hostSessionsDir() {
-  return DEFAULT_SESSIONS_DIR;
-}
-
 export function isAgentHostRunning({ processRoot = "/proc" } = {}) {
   return agentHostPids({ processRoot }).length > 0;
 }
@@ -23,9 +19,9 @@ export function agentHostPids({ processRoot = "/proc" } = {}) {
   return pids;
 }
 
-export function retireHostSession(chatId, { sessionsDir = DEFAULT_SESSIONS_DIR } = {}) {
+export function retireHostSession(chatId, { sessionsDir } = {}) {
   if (!chatId) return false;
-  const directory = join(sessionsDir, chatId);
+  const directory = join(sessionsDir ?? DEFAULT_SESSIONS_DIR, chatId);
   if (!existsSync(directory)) return false;
   rmSync(directory, { recursive: true, force: true });
   return true;

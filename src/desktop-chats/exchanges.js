@@ -19,18 +19,19 @@ export function hasUnwrittenMessages(transcript, writtenUpTo) {
 }
 
 export function linkedTranscript(chatMessages, session) {
-  const desktopMessages = chatMessages.map(({ bubbleId, ...shownMessage }) => shownMessage);
   if (writtenExchangeMissing(chatMessages, session)) {
-    return [...desktopMessages, ...session.transcript];
+    return [...chatMessages.map(shownMessage), ...session.transcript];
   }
   const ranges = session.desktopBubbles ?? {};
   const shown = chatMessages.flatMap((message) => {
     const range = ranges[message.bubbleId];
-    if (range) return session.transcript.slice(range[0], range[1]);
-    const { bubbleId, ...shownMessage } = message;
-    return [shownMessage];
+    return range ? session.transcript.slice(range[0], range[1]) : [shownMessage(message)];
   });
   return [...shown, ...session.transcript.slice(session.desktopWritten ?? 0)];
+}
+
+function shownMessage({ bubbleId, ...message }) {
+  return message;
 }
 
 export function writtenExchangeMissing(chatMessages, session) {
@@ -47,11 +48,6 @@ function sameUserText(left, right) {
   if (left === right) return true;
   const length = Math.min(left.length, right.length);
   return length >= 40 && left.slice(0, length) === right.slice(0, length);
-}
-
-export function lastWrittenUserText(session) {
-  const written = session.transcript.slice(0, session.desktopWritten ?? 0);
-  return written.findLast((message) => message.role === "user")?.text ?? null;
 }
 
 export const TRAILING_CHANGE = -1;

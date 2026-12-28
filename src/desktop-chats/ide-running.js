@@ -23,12 +23,12 @@ export function isDesktopIdeRunning(profileDirectory, {
   return false;
 }
 
-function isIdeBinary(command) {
+export function isIdeBinary(command) {
   const name = basename(command);
   return name === "cursor" || name === "grokbuild";
 }
 
-function readCommandLine(file) {
+export function readCommandLine(file) {
   try {
     return readFileSync(file, "utf8").split("\0").filter(Boolean);
   } catch {
@@ -36,7 +36,7 @@ function readCommandLine(file) {
   }
 }
 
-function profileArgument(commandLine) {
+export function profileArgument(commandLine) {
   for (let index = 0; index < commandLine.length; index += 1) {
     const argument = commandLine[index];
     if (argument === PROFILE_FLAG) return commandLine[index + 1] ?? null;

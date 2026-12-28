@@ -1,11 +1,10 @@
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
-import { isDesktopIdeRunning, profileOfStore } from "./desktop-chats/ide-running.js";
+import { join, resolve } from "node:path";
+import { isDesktopIdeRunning, isIdeBinary, profileArgument, profileOfStore, readCommandLine } from "./desktop-chats/ide-running.js";
 import { agentHostPids, isAgentHostRunning } from "./desktop-chats/host-store.js";
 
-const PROFILE_FLAG = "--user-data-dir";
 const CLOSE_WAIT_MS = 20000;
 const OPEN_WAIT_MS = 20000;
 
@@ -100,22 +99,17 @@ export function createDesktopIde({
   }
 
   return {
-    running,
     windowRunning,
     hostRunning,
     requestClose,
-    requestHostClose,
     waitUntilClosed,
     waitUntilWritable,
     open,
-    displayEnv,
   };
 }
 
 function isMainIde(commandLine) {
-  const name = basename(commandLine[0]);
-  if (name !== "cursor" && name !== "grokbuild") return false;
-  return !commandLine.some((argument) => argument.startsWith("--type="));
+  return isIdeBinary(commandLine[0]) && !commandLine.some((argument) => argument.startsWith("--type="));
 }
 
 function launchCursor(cursorBin, env) {
@@ -126,23 +120,6 @@ function launchCursor(cursorBin, env) {
     env,
   });
   child.unref();
-}
-
-function profileArgument(commandLine) {
-  for (let index = 0; index < commandLine.length; index += 1) {
-    const argument = commandLine[index];
-    if (argument === PROFILE_FLAG) return commandLine[index + 1] ?? null;
-    if (argument.startsWith(`${PROFILE_FLAG}=`)) return argument.slice(PROFILE_FLAG.length + 1);
-  }
-  return null;
-}
-
-function readCommandLine(file) {
-  try {
-    return readFileSync(file, "utf8").split("\0").filter(Boolean);
-  } catch {
-    return [];
-  }
 }
 
 function readEnviron(file) {

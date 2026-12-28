@@ -17,7 +17,7 @@ export async function runSendToPc({
     write();
     return { ok: true, notice: "PC chats are updated.", temporary: true };
   }
-  const displayEnv = requestClose() ?? {};
+  const displayEnv = requestClose();
   const closed = await waitUntilClosed();
   if (!closed || busy()) {
     return { ok: false, notice: "The desktop IDE did not close. The sessions are still waiting on the phone." };

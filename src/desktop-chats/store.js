@@ -10,7 +10,6 @@ const BACKGROUND_TASK_COMPLETION = 3;
 const FILE_TOOL_ACTIONS = { editToolCall: "edit", deleteToolCall: "delete" };
 const HEADER_CHUNK_PREFIX = "composerConvHeaders:";
 const HEADER_CHUNK_PAD = 6;
-const HEADER_CHUNK_SIZE = 256;
 
 export function openStore(storeFile, { readOnly }) {
   if (!existsSync(storeFile)) return null;
@@ -91,7 +90,7 @@ export function writeConversationHeaders(database, chatId, record, headers) {
     record.fullConversationHeadersOnly = headers;
     return;
   }
-  const chunkSize = record.headerLog.chunkSize || HEADER_CHUNK_SIZE;
+  const chunkSize = record.headerLog.chunkSize;
   const chunkCount = Math.ceil(headers.length / chunkSize);
   const previousCount = record.headerLog.chunkCount;
   for (let index = 0; index < chunkCount; index += 1) {

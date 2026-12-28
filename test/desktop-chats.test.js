@@ -439,6 +439,25 @@ test("desktop chats whose headers moved into a chunked log still show their mess
   assert.equal(chunk.at(-1).type, 2);
 });
 
+test("a phone session cloned from a chunked desktop chat keeps its own messages", () => {
+  const { workspace, storeFile, desktop } = seededStore();
+  moveHeadersToLog(storeFile, templateChatId);
+  const session = phoneSession({
+    transcript: [
+      { role: "user", text: "Rename the button" },
+      { role: "assistant", text: "Renaming it." },
+    ],
+  });
+  assert.equal(desktop.write(workspace, session), true);
+  assert.deepEqual(
+    desktop.read(session.ideChatId).messages.map(({ role, text }) => ({ role, text })),
+    [{ role: "user", text: "Rename the button" }, { role: "assistant", text: "Renaming it." }],
+  );
+  const record = JSON.parse(readValue(storeFile, `composerData:${session.ideChatId}`));
+  assert.equal(record.headerLog, undefined);
+  assert.equal(record.fullConversationHeadersOnly.length, 2);
+});
+
 test("a desktop chat in an unknown format refuses the write and keeps the lines waiting", () => {
   const { workspace, storeFile, desktop } = seededStore();
   const database = new DatabaseSync(storeFile);

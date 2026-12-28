@@ -162,7 +162,6 @@ function createChat(database, { directory, session, exchanges, fileChanges }) {
     text: "",
     richText: "",
     status: "completed",
-    fullConversationHeadersOnly: appended.headers,
     conversationMap: {},
     conversationState: encodeState(state),
     codeBlockData: {},
@@ -173,6 +172,8 @@ function createChat(database, { directory, session, exchanges, fileChanges }) {
     queueItems: [],
     modelConfig: desktopModelConfig(session),
   };
+  delete record.headerLog;
+  writeConversationHeaders(database, chatId, record, appended.headers);
   stampUpdated(record, time);
   writeValue(database, recordKey(chatId), JSON.stringify(record));
   const headerValue = {

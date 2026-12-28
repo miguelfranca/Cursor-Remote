@@ -26,12 +26,12 @@ export function queueAfterRun(run) {
   return "keep";
 }
 
-export function createHub({ dataDir, agentBin, ideStorage, desktopIde }) {
+export function createHub({ dataDir, agentBin, ideStorage }) {
   const catalog = createCatalog(join(dataDir, "catalog.json"));
   const storageFile = ideStorage ?? join(homedir(), ".config/Cursor/User/globalStorage/storage.json");
   const storeFile = join(homedir(), ".config/Cursor/User/globalStorage/state.vscdb");
   const desktop = createDesktopChats({ storeFile });
-  const ide = desktopIde ?? createDesktopIde({ storeFile });
+  const ide = createDesktopIde({ storeFile });
   const stateFile = join(dataDir, "state.json");
   const state = readJson(stateFile, { activeWorkspace: null, workspaces: {} });
   const listeners = new Set();
@@ -44,7 +44,7 @@ export function createHub({ dataDir, agentBin, ideStorage, desktopIde }) {
   let saveTimer = null;
   let lastPublished = "";
   const liveSessions = new Set();
-  let sendToPc = null;
+  let sendToPc = false;
   let sendToPcNotice = "";
   let sendToPcNoticeOk = false;
   let sendToPcNoticeTimer = null;
@@ -111,14 +111,6 @@ export function createHub({ dataDir, agentBin, ideStorage, desktopIde }) {
 
   function workspaceBusy(directory) {
     return workspaceStatus(directory) !== "idle";
-  }
-
-  function sessionDirectory(session) {
-    if (!session) return null;
-    for (const [directory, workspace] of Object.entries(state.workspaces)) {
-      if (workspace.sessions[session.id]) return directory;
-    }
-    return null;
   }
 
   function sessionForRequest(params) {
@@ -194,7 +186,7 @@ export function createHub({ dataDir, agentBin, ideStorage, desktopIde }) {
         anyRun: runs.size > 0,
         waiting: desktopWaiting(),
       }) && !sendToPc,
-      inProgress: Boolean(sendToPc),
+      inProgress: sendToPc,
       notice: sendToPcNotice,
       ok: sendToPcNoticeOk,
     };
@@ -216,10 +208,10 @@ export function createHub({ dataDir, agentBin, ideStorage, desktopIde }) {
     }, 4000);
   }
 
-  async function beginSendToPc() {
+  async function sendToPcNow() {
     if (sendToPc) return;
     if (!sendToPcView().offered) throw new Error("Send to PC is not available.");
-    sendToPc = { phase: "closing" };
+    sendToPc = true;
     setSendToPcNotice("Closing the desktop IDE…");
     publish();
     try {
@@ -248,7 +240,7 @@ export function createHub({ dataDir, agentBin, ideStorage, desktopIde }) {
     } catch (cause) {
       setSendToPcNotice(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      sendToPc = null;
+      sendToPc = false;
       publish();
     }
   }
@@ -520,9 +512,7 @@ export function createHub({ dataDir, agentBin, ideStorage, desktopIde }) {
       saveNow();
       publish();
     },
-    sendToPc() {
-      return beginSendToPc();
-    },
+    sendToPc: sendToPcNow,
   };
 
   function view() {
