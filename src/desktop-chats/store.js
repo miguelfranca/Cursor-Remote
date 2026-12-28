@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -8,6 +8,9 @@ export const USER_BUBBLE = 1;
 export const ASSISTANT_BUBBLE = 2;
 const BACKGROUND_TASK_COMPLETION = 3;
 const FILE_TOOL_ACTIONS = { editToolCall: "edit", deleteToolCall: "delete" };
+const HEADER_CHUNK_PREFIX = "composerConvHeaders:";
+const HEADER_CHUNK_PAD = 6;
+const HEADER_CHUNK_SIZE = 256;
 
 export function openStore(storeFile, { readOnly }) {
   if (!existsSync(storeFile)) return null;
@@ -78,10 +81,33 @@ function fileToolAction(header) {
   return FILE_TOOL_ACTIONS[header.grouping.toolCallCase] ?? null;
 }
 
+export function conversationHeaders(database, chatId, record = readRecord(database, chatId)) {
+  if (isHeaderLog(record?.headerLog)) return readHeaderLog(database, chatId, record.headerLog);
+  return Array.isArray(record?.fullConversationHeadersOnly) ? record.fullConversationHeadersOnly : null;
+}
+
+export function writeConversationHeaders(database, chatId, record, headers) {
+  if (!isHeaderLog(record.headerLog)) {
+    record.fullConversationHeadersOnly = headers;
+    return;
+  }
+  const chunkSize = record.headerLog.chunkSize || HEADER_CHUNK_SIZE;
+  const chunkCount = Math.ceil(headers.length / chunkSize);
+  const previousCount = record.headerLog.chunkCount;
+  for (let index = 0; index < chunkCount; index += 1) {
+    writeValue(database, headerChunkKey(chatId, index), JSON.stringify(headers.slice(index * chunkSize, (index + 1) * chunkSize)));
+  }
+  if (previousCount > chunkCount) {
+    deleteValues(database, Array.from({ length: previousCount - chunkCount }, (_, offset) => headerChunkKey(chatId, chunkCount + offset)));
+  }
+  record.headerLog = { chunkSize, chunkCount, count: headers.length, generation: randomUUID() };
+  record.fullConversationHeadersOnly = [];
+}
+
 export function readChat(database, chatId) {
   const record = readRecord(database, chatId);
-  if (!Array.isArray(record?.fullConversationHeadersOnly)) return null;
-  const headers = record.fullConversationHeadersOnly;
+  const headers = conversationHeaders(database, chatId, record);
+  if (!headers) return null;
   const createdFiles = new Set(Object.entries(record.originalFileStates ?? {})
     .filter(([, state]) => state?.isNewlyCreated)
     .map(([uri]) => uri));
@@ -210,4 +236,31 @@ function readBubbles(database, chatId, bubbleIds) {
 
 function blobKey(digest) {
   return `agentKv:blob:${Buffer.from(digest).toString("hex")}`;
+}
+
+function isHeaderLog(log) {
+  return Boolean(log)
+    && typeof log === "object"
+    && Number.isInteger(log.chunkSize) && log.chunkSize >= 1
+    && Number.isInteger(log.chunkCount) && log.chunkCount >= 0
+    && Number.isInteger(log.count) && log.count >= 0;
+}
+
+function headerChunkKey(chatId, index) {
+  return `${HEADER_CHUNK_PREFIX}${chatId}:${String(index).padStart(HEADER_CHUNK_PAD, "0")}`;
+}
+
+function readHeaderLog(database, chatId, log) {
+  const headers = [];
+  const seen = new Set();
+  for (let index = 0; index < log.chunkCount; index += 1) {
+    const chunk = parseJson(readValue(database, headerChunkKey(chatId, index)));
+    if (!Array.isArray(chunk)) continue;
+    for (const header of chunk) {
+      if (!header?.bubbleId || seen.has(header.bubbleId)) continue;
+      seen.add(header.bubbleId);
+      headers.push(header);
+    }
+  }
+  return headers.length > log.count ? headers.slice(0, log.count) : headers;
 }

@@ -120,6 +120,10 @@ _Avoid_: file browser, any folder
 Ending a run before it finishes. The transcript stays, and files the agent already wrote stay open changes.
 _Avoid_: cancel, abort, revoke
 
+**Send to PC**:
+The operator asking the client to close the desktop IDE, write every waiting session and accepted change, and open the desktop IDE again.
+_Avoid_: update PC, restart Cursor, sync
+
 **Mode**:
 A session's agent, plan, or ask setting. Plan and ask are read-only.
 _Avoid_: custom mode, pinned skill
@@ -132,7 +136,16 @@ _Avoid_: engine, LLM
 
 - A **Desktop IDE** may be open while a **Local agent** is running. They do not share a **Session**.
 - A **Desktop chat** belongs to one **Workspace**. The **Client** lists it with that workspace's **Sessions**. It does not become the active conversation until the operator opens it from that list.
-- Continuing a **Desktop chat** on the **Client** starts a **Session** that already knows that conversation. A **Desktop chat** receives that **Session**'s messages only while the **Desktop IDE** is not running. The **Client** does this on its own. The **Client** does not close the **Desktop IDE**.
+- Continuing a **Desktop chat** on the **Client** starts a **Session** that already knows that conversation. A **Desktop chat** receives that **Session**'s messages only while the **Desktop IDE** is not running. The **Client** does this on its own. The **Client** closes the **Desktop IDE** only when the **Operator** asks. It does not close the **Desktop IDE** because a **Session** is waiting.
+- When the **Operator** asks, the **Client** closes the **Desktop IDE**, writes every waiting **Session** in every **Workspace**, and opens the **Desktop IDE** again. If a write fails, the **Client** still opens the **Desktop IDE** again, and that **Session** stays waiting.
+- The **Operator** asks with **Send to PC**. Before that close, the **Client** asks the **Operator** to confirm. The **Operator** decides. A **Run** or unsaved work in the **Desktop IDE** does not stop the ask. If the **Operator** cancels, the **Desktop IDE** stays open and the **Sessions** stay waiting.
+- While any **Session** has a **Run** in progress, the **Client** does not offer to close the **Desktop IDE**. That includes a **Run** waiting on a **Pending command**, an **Agent question**, or a **Plan**.
+- The **Client** offers that action only while the **Desktop IDE** is running, no **Session** has a **Run** in progress, and either a **Session** is waiting to be written or a **Change** accepted on the **Client** is still open in the **Desktop IDE**. If the **Desktop IDE** is already closed, the **Client** writes on its own and does not offer the action.
+- If the **Desktop IDE** is still running after the **Operator** confirms, the **Client** does not write and does not force it closed. The **Sessions** stay waiting, and the **Client** says the **Desktop IDE** did not close.
+- If the **Client** cannot open the **Desktop IDE** again, any **Desktop chat** already written stays written. The **Client** says the **Desktop IDE** did not open again, and the **Client** stays usable.
+- After a successful **Send to PC**, waiting marks go away and the **Client** briefly says, in green, that the PC chats are updated. A fully written **Session** shows nothing extra after that.
+- The confirm for **Send to PC** stays on the **Client** where the **Operator** asked. Every other open **Client** shows that **Send to PC** is in progress. A second ask does nothing until it finishes. When it finishes, every open **Client** shows the same result.
+- A **Prompt** or **Follow-up** during **Send to PC** is handled like any other. A finished exchange is written if the **Desktop IDE** is still closed. A reply that finishes after the **Desktop IDE** is open again stays waiting on the phone.
 - Every **Session** is written into a **Desktop chat**. One that continued a **Desktop chat** adds its messages at the end of that chat, after whatever the **Desktop IDE** saved. One that started on the **Client** becomes a new **Desktop chat**.
 - What a **Desktop chat** receives is the text of each **Prompt** or **Follow-up** and its reply, with **File attachments** shown by name, and the **Session**'s open **Changes**, each shown where the agent first touched the file. **Pending commands**, **Agent questions**, and **Plans** are not written.
 - A **Desktop chat**'s open **Changes** show on the **Client** like any other **Change**, whether or not a **Session** continues that chat. **Accept** and **Undo** work on them there.
@@ -142,9 +155,10 @@ _Avoid_: engine, LLM
 - A **Change** from the **Desktop IDE** is open only while the file still differs from its baseline.
 - Only a finished exchange is written. A **Run** in progress is written after it ends or is stopped, if the **Desktop IDE** is still not running.
 - If a **Desktop chat** is not in a form the **Client** recognises, the write is refused. The **Session**'s messages stay waiting, and the **Client** shows why.
-- A **Session** with messages not yet written shows that it is waiting for the **Desktop IDE** to close. A refused write shows the reason. A fully written **Session** shows nothing extra.
-- A conversation with a **Change** accepted on the **Client** that the **Desktop IDE** still shows as pending also shows that it is waiting for the **Desktop IDE** to close. An **Undo** on the **Client** shows nothing extra, because the **Desktop IDE** stops showing that **Change** once the file is back to its baseline.
-- A **Session** linked to a **Desktop chat** shows that chat, then the **Session**'s messages that are not written into it yet. Its own messages always show as they are in its **Transcript**, including where **Changes** happened, even after they are written.
+- A **Session** with messages not yet written stays on the website, and the chat list marks it as still on the phone. **Send to PC** is the sign that the PC chat is behind. A refused write shows the reason. A fully written **Session** shows nothing extra.
+- If a **Desktop chat** later loses the messages that were already written into it, the **Session** shows those messages again, waits for the **Desktop IDE** to close, and writes them back. The **Operator** can also use **Send to PC** again.
+- A conversation with a **Change** accepted on the **Client** that the **Desktop IDE** still shows as pending is waiting for the **Desktop IDE** to close. **Send to PC** is offered for that too. An **Undo** on the **Client** shows nothing extra, because the **Desktop IDE** stops showing that **Change** once the file is back to its baseline.
+- A **Session** linked to a **Desktop chat** shows that chat, then the **Session**'s messages that are not written into it yet. Its own messages always show as they are in its **Transcript**, including where **Changes** happened, even after they are written. If the **Desktop chat** no longer holds the last written phone message, the **Client** shows that chat and then the whole **Session** transcript, so the phone history stays visible.
 - Exactly one **Workspace** is active at a time.
 - A **Workspace** is a directory in the **Catalog**. The client cannot activate a directory outside the catalog.
 - The **Catalog** lists every folder the **Desktop IDE** has opened, and any directory added on this PC. The client cannot activate a directory outside the catalog. A folder opened in the **Desktop IDE** is listed again if it was removed.
@@ -224,7 +238,7 @@ _Avoid_: engine, LLM
 > **Domain expert:** "No. The **Catalog** lists folders the **Desktop IDE** has opened, and directories added on this PC. A path that is neither is not listed."
 >
 > **Dev:** "I was chatting in the **Desktop IDE**. I open the phone."
-> **Domain expert:** "That **Desktop chat** is in the list. Open it from **Chats**, then send a **Follow-up**. A **Session** continues it on the phone. The **Desktop chat** on the PC gets those new messages once the **Desktop IDE** is closed."
+> **Domain expert:** "That **Desktop chat** is in the list. Open it from **Chats**, then send a **Follow-up**. A **Session** continues it on the phone. The **Desktop chat** on the PC gets those new messages once the **Desktop IDE** is closed. The **Client** closes the **Desktop IDE** only if you ask."
 >
 > **Dev:** "The agent in the **Desktop IDE** edited `notes.txt` and I left it pending. Later the phone's agent edits `notes.txt` again in the same conversation."
 > **Domain expert:** "It is one open **Change**. Its baseline is `notes.txt` from before the desktop edit, so **Undo** removes both edits. Keep it in the **Desktop IDE** and the phone stops showing it."
@@ -262,3 +276,5 @@ _Avoid_: engine, LLM
 ## Flagged ambiguities
 
 - "current" means the active **Workspace** and its active **Session**. Its **Transcript** is what you read, on that **Session**'s **Model** and **Mode**.
+- "the client decides" means the **Operator** decides. The **Client** is the interface, not the person.
+- "a prompt running" means a **Session** has a **Run** in progress.

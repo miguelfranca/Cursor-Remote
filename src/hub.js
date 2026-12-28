@@ -7,6 +7,8 @@ import * as acp from "@agentclientprotocol/sdk";
 import { readJson, writeJson } from "./json-file.js";
 import { createCatalog } from "./catalog.js";
 import { continuationPrompt, createDesktopChats } from "./desktop-chats/index.js";
+import { createDesktopIde } from "./desktop-ide.js";
+import { runSendToPc, sendToPcOffered } from "./send-to-pc.js";
 import { ideProjectDirectories } from "./ide-projects.js";
 import { currentText, remember, repairBaseline, restore } from "./changes.js";
 import { activityLabel, commandKey, isDeletion, isFileMutation, mutationAction, pathsFromTool, priorFromTool } from "./command-key.js";
@@ -24,10 +26,12 @@ export function queueAfterRun(run) {
   return "keep";
 }
 
-export function createHub({ dataDir, agentBin, ideStorage }) {
+export function createHub({ dataDir, agentBin, ideStorage, desktopIde }) {
   const catalog = createCatalog(join(dataDir, "catalog.json"));
   const storageFile = ideStorage ?? join(homedir(), ".config/Cursor/User/globalStorage/storage.json");
-  const desktop = createDesktopChats({ storeFile: join(homedir(), ".config/Cursor/User/globalStorage/state.vscdb") });
+  const storeFile = join(homedir(), ".config/Cursor/User/globalStorage/state.vscdb");
+  const desktop = createDesktopChats({ storeFile });
+  const ide = desktopIde ?? createDesktopIde({ storeFile });
   const stateFile = join(dataDir, "state.json");
   const state = readJson(stateFile, { activeWorkspace: null, workspaces: {} });
   const listeners = new Set();
@@ -40,6 +44,11 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
   let saveTimer = null;
   let lastPublished = "";
   const liveSessions = new Set();
+  let sendToPc = null;
+  let sendToPcNotice = "";
+  let sendToPcNoticeOk = false;
+  let sendToPcNoticeTimer = null;
+  let writingDesktop = false;
 
   save();
 
@@ -158,6 +167,92 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
     publish({ onlyIfChanged: true });
   }
 
+  function desktopWaiting() {
+    const rowsToRemove = state.desktopRowsToRemove ?? [];
+    for (const [directory, workspace] of Object.entries(state.workspaces)) {
+      for (const session of Object.values(workspace.sessions)) {
+        if (desktop.status({
+          directory,
+          session,
+          chatId: session.ideChatId,
+          rowsToRemove,
+        })?.state === "waiting") return true;
+      }
+      for (const chat of desktop.list(directory)) {
+        if (desktop.status({ directory, session: null, chatId: chat.id, rowsToRemove })?.state === "waiting") {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function sendToPcView() {
+    return {
+      offered: sendToPcOffered({
+        ideRunning: ide.windowRunning(),
+        anyRun: runs.size > 0,
+        waiting: desktopWaiting(),
+      }) && !sendToPc,
+      inProgress: Boolean(sendToPc),
+      notice: sendToPcNotice,
+      ok: sendToPcNoticeOk,
+    };
+  }
+
+  function setSendToPcNotice(notice, { ok = false, temporary = false } = {}) {
+    sendToPcNotice = notice;
+    sendToPcNoticeOk = Boolean(ok && notice);
+    if (sendToPcNoticeTimer) {
+      clearTimeout(sendToPcNoticeTimer);
+      sendToPcNoticeTimer = null;
+    }
+    if (!temporary || !notice) return;
+    sendToPcNoticeTimer = setTimeout(() => {
+      sendToPcNoticeTimer = null;
+      sendToPcNotice = "";
+      sendToPcNoticeOk = false;
+      publish();
+    }, 4000);
+  }
+
+  async function beginSendToPc() {
+    if (sendToPc) return;
+    if (!sendToPcView().offered) throw new Error("Send to PC is not available.");
+    sendToPc = { phase: "closing" };
+    setSendToPcNotice("Closing the desktop IDE…");
+    publish();
+    try {
+      const result = await runSendToPc({
+        busy: () => ide.windowRunning(),
+        requestClose: () => ide.requestClose(),
+        waitUntilClosed: () => ide.waitUntilClosed(),
+        waitUntilWritable: async () => {
+          setSendToPcNotice("Waiting until the desktop chats can be written…");
+          publish();
+          return ide.waitUntilWritable();
+        },
+        write: () => {
+          setSendToPcNotice("Writing the desktop chats…");
+          publish();
+          writeDesktopChats();
+          saveNow();
+        },
+        open: async (displayEnv) => {
+          setSendToPcNotice("Opening the desktop IDE…");
+          publish();
+          return ide.open(displayEnv);
+        },
+      });
+      setSendToPcNotice(result.notice, { ok: result.ok && result.temporary, temporary: result.temporary });
+    } catch (cause) {
+      setSendToPcNotice(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      sendToPc = null;
+      publish();
+    }
+  }
+
   function followDesktopAnswers() {
     let changed = false;
     for (const [directory, workspace] of Object.entries(state.workspaces)) {
@@ -176,6 +271,16 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
   }
 
   function writeDesktopChats() {
+    if (writingDesktop) return false;
+    writingDesktop = true;
+    try {
+      return writeDesktopChatsNow();
+    } finally {
+      writingDesktop = false;
+    }
+  }
+
+  function writeDesktopChatsNow() {
     const rowsToRemove = state.desktopRowsToRemove ?? [];
     let changed = false;
     for (const [directory, workspace] of Object.entries(state.workspaces)) {
@@ -415,6 +520,9 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       saveNow();
       publish();
     },
+    sendToPc() {
+      return beginSendToPc();
+    },
   };
 
   function view() {
@@ -453,6 +561,7 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       pending: waiter?.view ?? null,
       queue: queueViews(session),
       changes: changeViews(open),
+      sendToPc: sendToPcView(),
     };
   }
 
@@ -468,10 +577,21 @@ export function createHub({ dataDir, agentBin, ideStorage }) {
       title: session.title || "New session",
       updatedAt: session.updatedAt || 0,
       status: sessionStatus(session.id),
+      desktop: desktop.status({
+        directory,
+        session,
+        chatId: session.ideChatId,
+        rowsToRemove: state.desktopRowsToRemove,
+      })?.state ?? null,
     }));
     return [...ide, ...own]
       .sort((left, right) => right.updatedAt - left.updatedAt)
-      .map(({ id, title, status }) => ({ id, title, status: status || "idle" }));
+      .map(({ id, title, status, desktop: desktopState }) => ({
+        id,
+        title,
+        status: status || "idle",
+        desktop: desktopState,
+      }));
   }
 
   function shown(workspace, directory) {

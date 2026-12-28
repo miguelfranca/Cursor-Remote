@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { continuationPrompt, createDesktopChats } from "../src/desktop-chats/index.js";
 import { pendingExchanges } from "../src/desktop-chats/exchanges.js";
+import { isAgentHostRunning } from "../src/desktop-chats/host-store.js";
 import { isDesktopIdeRunning, profileOfStore } from "../src/desktop-chats/ide-running.js";
 import { bytesField, fieldValues, readFields, varintField } from "../src/desktop-chats/protobuf.js";
 import { desktopWorkspaceId, encodeState, putBlob } from "../src/desktop-chats/store.js";
@@ -78,8 +79,10 @@ function seededStore() {
     "insert into composerHeaders values (?, ?, 1000, 1000, 0, 0, 1000, 1000, ?, '')",
   ).run(templateChatId, desktopWorkspaceId(workspace), JSON.stringify({ name: "Fix the login bug" }));
   database.close();
-  const desktop = createDesktopChats({ storeFile, ideRunning: () => false });
-  return { workspace, storeFile, desktop, authFile };
+  const hostSessionsDir = join(root, "host-sessions");
+  mkdirSync(hostSessionsDir);
+  const desktop = createDesktopChats({ storeFile, ideRunning: () => false, hostRunning: () => false, hostSessionsDir });
+  return { workspace, storeFile, desktop, authFile, hostSessionsDir };
 }
 
 function readValue(storeFile, key) {
@@ -406,6 +409,36 @@ test("a session that continued a desktop chat adds its lines after what the IDE 
   assert.equal(userBubble.isSimulatedMsg, undefined);
 });
 
+test("desktop chats whose headers moved into a chunked log still show their messages", () => {
+  const { workspace, storeFile, desktop, authFile } = seededStore();
+  moveHeadersToLog(storeFile, templateChatId);
+  const reader = createDesktopChats({ storeFile, ideRunning: () => false, hostRunning: () => false });
+  assert.deepEqual(reader.read(templateChatId).messages, [
+    { bubbleId: "user-1", role: "user", text: "Fix the login bug" },
+    { bubbleId: "edit-1", role: "change", path: authFile, action: "edit" },
+    { bubbleId: "reply-1", role: "assistant", text: "I will inspect auth.ts." },
+  ]);
+  assert.equal(reader.list(workspace)[0].id, templateChatId);
+
+  const session = phoneSession({
+    ideChatId: templateChatId,
+    transcript: [{ role: "user", text: "Also cover the refresh token" }, { role: "assistant", text: "Covered." }],
+  });
+  assert.equal(reader.write(workspace, session), true);
+  assert.deepEqual(spoken(reader.read(templateChatId).messages), [
+    "Fix the login bug",
+    `change ${authFile}`,
+    "I will inspect auth.ts.",
+    "Also cover the refresh token",
+    "Covered.",
+  ]);
+  const record = JSON.parse(readValue(storeFile, `composerData:${templateChatId}`));
+  assert.deepEqual(record.fullConversationHeadersOnly, []);
+  assert.equal(record.headerLog.count, 8);
+  const chunk = JSON.parse(readValue(storeFile, `composerConvHeaders:${templateChatId}:000000`));
+  assert.equal(chunk.at(-1).type, 2);
+});
+
 test("a desktop chat in an unknown format refuses the write and keeps the lines waiting", () => {
   const { workspace, storeFile, desktop } = seededStore();
   const database = new DatabaseSync(storeFile);
@@ -461,4 +494,143 @@ test("the desktop IDE counts as running only for the same profile", () => {
   mkdirSync(join(root, "12"));
   writeFileSync(join(root, "12", "cmdline"), "/usr/share/cursor/cursor\0--no-sandbox\0");
   assert.equal(isDesktopIdeRunning(defaultProfile, { processRoot: root, defaultProfile }), true);
+  mkdirSync(join(root, "13"));
+  writeFileSync(join(root, "13", "cmdline"), "/usr/share/cursor/grokbuild\0");
+  assert.equal(isDesktopIdeRunning(defaultProfile, { processRoot: root, defaultProfile }), true);
 });
+
+test("written desktop bubbles do not keep the template server id", () => {
+  const { workspace, storeFile, desktop } = seededStore();
+  const database = new DatabaseSync(storeFile);
+  const user = JSON.parse(database.prepare("select value from cursorDiskKV where key = ?")
+    .get(`bubbleId:${templateChatId}:user-1`).value);
+  database.prepare("update cursorDiskKV set value = ? where key = ?")
+    .run(JSON.stringify({ ...user, serverBubbleId: "server-user-1" }), `bubbleId:${templateChatId}:user-1`);
+  const record = JSON.parse(database.prepare("select value from cursorDiskKV where key = ?")
+    .get(`composerData:${templateChatId}`).value);
+  record.fullConversationHeadersOnly[0].serverBubbleId = "server-user-1";
+  database.prepare("update cursorDiskKV set value = ? where key = ?")
+    .run(JSON.stringify(record), `composerData:${templateChatId}`);
+  database.close();
+
+  const session = phoneSession({
+    ideChatId: templateChatId,
+    transcript: [{ role: "user", text: "Also cover the refresh token" }, { role: "assistant", text: "Covered." }],
+  });
+  assert.equal(desktop.write(workspace, session), true);
+  const [userBubbleId] = Object.keys(session.desktopBubbles);
+  const written = new DatabaseSync(storeFile, { readOnly: true });
+  const bubble = JSON.parse(written.prepare("select value from cursorDiskKV where key = ?")
+    .get(`bubbleId:${templateChatId}:${userBubbleId}`).value);
+  const headers = JSON.parse(written.prepare("select value from cursorDiskKV where key = ?")
+    .get(`composerData:${templateChatId}`).value).fullConversationHeadersOnly;
+  written.close();
+  assert.equal(bubble.serverBubbleId, undefined);
+  assert.equal(headers.at(-2).serverBubbleId, undefined);
+});
+
+test("writing a desktop chat retires the stale host session store", () => {
+  const { workspace, desktop, hostSessionsDir } = seededStore();
+  const hostDir = join(hostSessionsDir, templateChatId);
+  mkdirSync(hostDir);
+  writeFileSync(join(hostDir, "session.sqlite"), "stale");
+  const session = phoneSession({
+    ideChatId: templateChatId,
+    transcript: [{ role: "user", text: "Also cover the refresh token" }, { role: "assistant", text: "Covered." }],
+  });
+  assert.equal(desktop.write(workspace, session), true);
+  assert.equal(existsSync(hostDir), false);
+});
+
+test("a desktop chat that lost written phone lines keeps them on the website and writes them again", () => {
+  const { workspace, storeFile, desktop } = seededStore();
+  const original = JSON.parse(readValue(storeFile, `composerData:${templateChatId}`));
+  const session = phoneSession({
+    ideChatId: templateChatId,
+    transcript: [
+      { role: "user", text: "Also cover the refresh token" },
+      { role: "assistant", text: "Covered." },
+    ],
+  });
+  assert.equal(desktop.write(workspace, session), true);
+  assert.equal(desktop.status({ directory: workspace, session }), null);
+
+  const wiped = new DatabaseSync(storeFile);
+  wiped.prepare("update cursorDiskKV set value = ? where key = ?").run(
+    JSON.stringify({ ...original, lastUpdatedAt: 2000 }),
+    `composerData:${templateChatId}`,
+  );
+  wiped.prepare("update composerHeaders set lastUpdatedAt = 2000 where composerId = ?").run(templateChatId);
+  wiped.close();
+
+  assert.deepEqual(desktop.status({ directory: workspace, session }), { state: "waiting", pending: "messages" });
+  assert.deepEqual(
+    desktop.transcript(session).map(({ role, text }) => ({ role, text })),
+    [
+      { role: "user", text: "Fix the login bug" },
+      { role: "change", text: undefined },
+      { role: "assistant", text: "I will inspect auth.ts." },
+      { role: "user", text: "Also cover the refresh token" },
+      { role: "assistant", text: "Covered." },
+    ],
+  );
+
+  assert.equal(desktop.write(workspace, session), true);
+  assert.equal(session.desktopWritten, 2);
+  assert.equal(desktop.status({ directory: workspace, session }), null);
+  assert.deepEqual(
+    desktop.read(templateChatId).messages.filter((message) => message.role !== "change").map(({ role, text }) => ({ role, text })),
+    [
+      { role: "user", text: "Fix the login bug" },
+      { role: "assistant", text: "I will inspect auth.ts." },
+      { role: "user", text: "Also cover the refresh token" },
+      { role: "assistant", text: "Covered." },
+    ],
+  );
+});
+
+test("a shortened desktop copy of a written phone line is not treated as lost", () => {
+  const { workspace, storeFile, desktop } = seededStore();
+  const session = phoneSession({
+    ideChatId: templateChatId,
+    transcript: [
+      { role: "user", text: "Also cover the refresh token and keep the old login working" },
+      { role: "assistant", text: "Covered." },
+    ],
+  });
+  assert.equal(desktop.write(workspace, session), true);
+  const database = new DatabaseSync(storeFile);
+  const headers = JSON.parse(database.prepare("select value from cursorDiskKV where key = ?")
+    .get(`composerData:${templateChatId}`).value).fullConversationHeadersOnly;
+  const bubbleId = headers.at(-2).bubbleId;
+  const bubble = JSON.parse(database.prepare("select value from cursorDiskKV where key = ?")
+    .get(`bubbleId:${templateChatId}:${bubbleId}`).value);
+  bubble.text = "Also cover the refresh token and keep the old login";
+  database.prepare("update cursorDiskKV set value = ? where key = ?")
+    .run(JSON.stringify(bubble), `bubbleId:${templateChatId}:${bubbleId}`);
+  database.prepare("update composerHeaders set lastUpdatedAt = 3000 where composerId = ?").run(templateChatId);
+  database.close();
+  assert.equal(desktop.status({ directory: workspace, session }), null);
+});
+
+test("the agent host daemon counts as the desktop store being busy", () => {
+  const root = mkdtempSync(join(tmpdir(), "proc-"));
+  mkdirSync(join(root, "21"));
+  writeFileSync(join(root, "21", "cmdline"), "/home/miguel/.grok/bin/grok-agents\0");
+  assert.equal(isAgentHostRunning({ processRoot: root }), true);
+});
+
+function moveHeadersToLog(storeFile, chatId) {
+  const database = new DatabaseSync(storeFile);
+  const key = `composerData:${chatId}`;
+  const record = JSON.parse(database.prepare("select value from cursorDiskKV where key = ?").get(key).value);
+  const headers = record.fullConversationHeadersOnly;
+  database.prepare("insert or replace into cursorDiskKV(key, value) values (?, ?)").run(
+    `composerConvHeaders:${chatId}:000000`,
+    JSON.stringify(headers),
+  );
+  record.fullConversationHeadersOnly = [];
+  record.headerLog = { chunkSize: 256, chunkCount: 1, count: headers.length, generation: "seed" };
+  database.prepare("update cursorDiskKV set value = ? where key = ?").run(JSON.stringify(record), key);
+  database.close();
+}

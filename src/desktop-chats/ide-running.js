@@ -16,11 +16,16 @@ export function isDesktopIdeRunning(profileDirectory, {
   for (const entry of readdirSync(processRoot)) {
     if (!/^\d+$/.test(entry)) continue;
     const commandLine = readCommandLine(join(processRoot, entry, "cmdline"));
-    if (!commandLine.length || basename(commandLine[0]) !== "cursor") continue;
+    if (!commandLine.length || !isIdeBinary(commandLine[0])) continue;
     const profile = profileArgument(commandLine) ?? defaultProfile;
     if (profile && resolve(profile) === wanted) return true;
   }
   return false;
+}
+
+function isIdeBinary(command) {
+  const name = basename(command);
+  return name === "cursor" || name === "grokbuild";
 }
 
 function readCommandLine(file) {

@@ -65,14 +65,23 @@ async function route(request, response) {
     return;
   }
   if (request.method === "GET" && url.pathname === "/events") {
+    request.socket.setNoDelay(true);
     response.writeHead(200, {
       "content-type": "text/event-stream",
       "cache-control": "no-store",
       connection: "keep-alive",
+      "x-accel-buffering": "no",
     });
+    response.flushHeaders();
     const send = (snapshot) => response.write(`data: ${JSON.stringify(snapshot)}\n\n`);
+    const ping = () => response.write("event: ping\ndata: 1\n\n");
     const unsubscribe = hub.subscribe(send);
-    request.on("close", unsubscribe);
+    ping();
+    const heartbeat = setInterval(ping, 2000);
+    request.on("close", () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
     return;
   }
   if (request.method !== "POST") {
@@ -96,6 +105,9 @@ async function route(request, response) {
   else if (url.pathname === "/session") await hub.openSession(body.id);
   else if (url.pathname === "/change") hub.change(body.path, body.action);
   else if (url.pathname === "/changes") hub.changeAll(body.action);
+  else if (url.pathname === "/send-to-pc") {
+    hub.sendToPc();
+  }
   else {
     sendJson(response, 404, { error: "Not found." });
     return;

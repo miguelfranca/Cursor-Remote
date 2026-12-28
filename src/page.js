@@ -156,6 +156,21 @@ export function clientPage() {
       background: var(--bg);
     }
     .top-spacer { flex: 1 1 auto; min-width: 0; }
+    .send-to-pc {
+      flex: 0 0 auto;
+      min-height: var(--tap);
+      padding: 0.45rem 0.75rem;
+      border-radius: var(--radius-pill);
+      font-size: 0.85rem;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    .send-to-pc-note {
+      margin: 0 1rem 0.45rem;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    .send-to-pc-note.ok { color: #3dd68c; }
     .model-trigger {
       display: inline-flex;
       align-items: center;
@@ -369,7 +384,16 @@ export function clientPage() {
       border-color: #f4f4f4;
     }
     .empty, .hint { color: var(--muted); }
-    .desktop-note { margin: 0.25rem 0 0; font-size: 0.85rem; }
+    .desktop-note {
+      margin: 0.85rem 0 0;
+      padding: 0.8rem 0.9rem;
+      border: 1px solid #555;
+      border-radius: 0.9rem;
+      background: var(--surface);
+      color: #eee;
+      font-size: 0.9rem;
+      line-height: 1.4;
+    }
     .workspace-chip {
       margin: 0 0 0.35rem;
       color: var(--muted);
@@ -875,12 +899,14 @@ export function clientPage() {
         <svg viewBox="0 0 12 8" aria-hidden="true"><path fill="currentColor" d="M1.1 1.2 6 6.1l4.9-4.9L12 2.3 6 8.3 0 2.3z"/></svg>
       </button>
     </div>
+    <button id="send-to-pc" class="send-to-pc" type="button" hidden>Send to PC</button>
     <button id="more-open" class="icon-btn" type="button" aria-label="More options" aria-expanded="false" aria-controls="more-sheet">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6 10.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm6 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm6 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z"/></svg>
       <span id="changes-dot" class="changes-dot" hidden></span>
     </button>
   </header>
   <p id="error" class="error" role="alert" hidden></p>
+  <p id="send-to-pc-note" class="send-to-pc-note" role="status" hidden></p>
 
   <button id="drawer-scrim" class="scrim" type="button" hidden aria-label="Dismiss"></button>
   <aside id="drawer" class="drawer" hidden role="dialog" aria-label="Workspaces and chats">
@@ -1119,12 +1145,26 @@ function browserClient() {
     return "";
   }
 
+  function desktopNoteText(status) {
+    if (status.state === "refused") {
+      return `This conversation is saved here. It was not added to the desktop chat: ${status.reason}`;
+    }
+    return "";
+  }
+
   function render(next) {
     state = next;
     const openRunning = Boolean(next.running);
     const showRun = openRunning && !composingNew;
     $("error").hidden = !next.error;
     $("error").textContent = next.error || "";
+    const sendToPc = next.sendToPc || {};
+    $("send-to-pc").hidden = !sendToPc.offered && !sendToPc.inProgress;
+    $("send-to-pc").disabled = Boolean(sendToPc.inProgress);
+    $("send-to-pc").textContent = sendToPc.inProgress ? "Sending…" : "Send to PC";
+    $("send-to-pc-note").hidden = !sendToPc.notice;
+    $("send-to-pc-note").textContent = sendToPc.notice || "";
+    $("send-to-pc-note").classList.toggle("ok", Boolean(sendToPc.ok));
     $("send").hidden = false;
     $("stop").hidden = !showRun || next.stoppable === false;
     const status = $("run-status");
@@ -1170,10 +1210,12 @@ function browserClient() {
     $("sessions").innerHTML = next.sessions.map((session) => {
       const current = session.id === next.activeSession && !composingNew;
       const note = runLabel(session.status);
+      const desktopNote = session.desktop === "refused" ? "Not on PC" : session.desktop === "waiting" ? "On phone" : "";
       return `<button type="button" data-session="${esc(session.id)}"${current ? ' aria-current="page"' : ""}>
         <span class="choice-label">${esc(session.title)}</span>
         <span class="choice-notes">
           ${note ? `<span class="current">${esc(note)}</span>` : ""}
+          ${desktopNote ? `<span class="current">${esc(desktopNote)}</span>` : ""}
           ${current ? '<span class="current">Current</span>' : ""}
         </span>
       </button>`;
@@ -1211,12 +1253,8 @@ function browserClient() {
           <span class="activity-dots">${esc(next.activity)}</span>
         </div>`
       : "";
-    const desktopNote = !composingNew && next.desktopStatus
-      ? `<p class="hint desktop-note">${esc(next.desktopStatus.state === "refused"
-        ? `Not added to the desktop chat: ${next.desktopStatus.reason}`
-        : next.desktopStatus.pending === "accepted"
-          ? "Waiting for Cursor on the PC to close before clearing accepted changes there."
-          : "Waiting for Cursor on the PC to close before adding this to the desktop chat.")}</p>`
+    const desktopNote = !composingNew && next.desktopStatus?.state === "refused"
+      ? `<p class="desktop-note" role="status">${esc(desktopNoteText(next.desktopStatus))}</p>`
       : "";
     $("transcript").innerHTML = transcript + activity + desktopNote;
 
@@ -1383,7 +1421,10 @@ function browserClient() {
         pendingFiles.splice(Number(target.getAttribute("data-remove-file")), 1);
         renderAttachments();
       } else if (target.id === "send") await sendMessage();
-      else if (target.id === "stop") await post("/stop");
+      else if (target.id === "send-to-pc") {
+        const confirmed = window.confirm("The desktop IDE will close and open again. Waiting chats will be written to the PC.");
+        if (confirmed) await post("/send-to-pc");
+      } else if (target.id === "stop") await post("/stop");
       else if (target.hasAttribute("data-queue-toggle")) {
         queueCollapsed = !queueCollapsed;
         if (queueCollapsed) editingQueueId = null;
@@ -1607,6 +1648,39 @@ function browserClient() {
     window.visualViewport.addEventListener("scroll", fitViewport);
   }
 
-  new EventSource("/events").onmessage = (event) => render(JSON.parse(event.data));
+  let stream = null;
+  let reconnectTimer = 0;
+  let lastHeard = Date.now();
+  function heard() {
+    lastHeard = Date.now();
+  }
+  function connectEvents() {
+    clearTimeout(reconnectTimer);
+    if (stream) {
+      stream.onerror = null;
+      stream.close();
+    }
+    stream = new EventSource("/events");
+    stream.onmessage = (event) => {
+      heard();
+      render(JSON.parse(event.data));
+    };
+    stream.addEventListener("ping", heard);
+    stream.onerror = () => {
+      stream.onerror = null;
+      stream.close();
+      reconnectTimer = setTimeout(connectEvents, 1000);
+    };
+  }
+  connectEvents();
+  setInterval(() => {
+    if (Date.now() - lastHeard > 8000) connectEvents();
+  }, 2000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") connectEvents();
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) connectEvents();
+  });
   /*__client__*/
 }

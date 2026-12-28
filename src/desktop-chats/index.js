@@ -1,7 +1,15 @@
 import { currentText } from "../changes.js";
 import { changeParts } from "../diff.js";
 import { baselineLines, conversationChanges, rowBaseline } from "./changes.js";
-import { TRAILING_CHANGE, exchangeIndexOf, hasUnwrittenMessages, linkedTranscript, pendingExchanges } from "./exchanges.js";
+import {
+  TRAILING_CHANGE,
+  exchangeIndexOf,
+  hasUnwrittenMessages,
+  linkedTranscript,
+  pendingExchanges,
+  writtenExchangeMissing,
+} from "./exchanges.js";
+import { isAgentHostRunning, retireHostSession } from "./host-store.js";
 import { isDesktopIdeRunning, profileOfStore } from "./ide-running.js";
 import {
   chatHeaderRow,
@@ -23,7 +31,9 @@ const CHAT_CACHE_MS = 3000;
 export function createDesktopChats({
   storeFile,
   ideRunning = () => isDesktopIdeRunning(profileOfStore(storeFile)),
-}) {
+  hostRunning = () => isAgentHostRunning(),
+  hostSessionsDir,
+} = {}) {
   const chatCache = new Map();
   let reader = null;
 
@@ -90,7 +100,9 @@ export function createDesktopChats({
 
   function status({ directory, session, chatId, rowsToRemove = [] }) {
     if (session?.desktopRefused) return { state: "refused", reason: session.desktopRefused };
-    if (session && hasUnwrittenMessages(session.transcript, session.desktopWritten ?? 0)) return { state: "waiting", pending: "messages" };
+    if (session && (hasUnwrittenMessages(session.transcript, session.desktopWritten ?? 0) || writtenLost(session))) {
+      return { state: "waiting", pending: "messages" };
+    }
     if (acceptedStillPendingInCursor(directory, chatId, rowsToRemove)) return { state: "waiting", pending: "accepted" };
     return null;
   }
@@ -138,7 +150,17 @@ export function createDesktopChats({
     return repairs;
   }
 
+  function writtenLost(session) {
+    if (!session?.ideChatId || !(session.desktopWritten > 0)) return false;
+    const chat = read(session.ideChatId);
+    return Boolean(chat && writtenExchangeMissing(chat.messages, session));
+  }
+
   function write(directory, session, { lastIsRunning = false, rowsToRemove = [] } = {}) {
+    if (writtenLost(session)) {
+      session.desktopWritten = 0;
+      session.desktopBubbles = {};
+    }
     const exchanges = pendingExchanges(session.transcript, session.desktopWritten ?? 0, lastIsRunning);
     const open = session.ideChatId
       ? changes({ directory, chatId: session.ideChatId, ownChanges: session.changes, rowsToRemove })
@@ -165,6 +187,7 @@ export function createDesktopChats({
       }
       session.desktopRefused = null;
       chatCache.delete(written.chatId);
+      retireHostSession(written.chatId, hostSessionsDir ? { sessionsDir: hostSessionsDir } : {});
       return true;
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : String(cause);
@@ -184,5 +207,9 @@ export function createDesktopChats({
     }
   }
 
-  return { list, read, changes, pendingRows, transcript, status, write, removeRows, ideRunning };
+  function desktopBusy() {
+    return ideRunning() || hostRunning();
+  }
+
+  return { list, read, changes, pendingRows, transcript, status, write, removeRows, ideRunning: desktopBusy };
 }

@@ -9,6 +9,7 @@ import {
   USER_BUBBLE,
   bubbleKey,
   chatHeaderRow,
+  conversationHeaders,
   decodeState,
   desktopWorkspaceId,
   encodeState,
@@ -22,6 +23,7 @@ import {
   readRecord,
   readValue,
   recordKey,
+  writeConversationHeaders,
   writeValue,
 } from "./store.js";
 
@@ -76,7 +78,7 @@ function appendToChat(database, { chatId, directory, session, exchanges, fileCha
   const record = readRecord(database, chatId);
   const headerRow = chatHeaderRow(database, chatId);
   if (!record || !headerRow) throw new RefusedWrite("The desktop chat is no longer in Cursor.");
-  const state = readableState(record);
+  const state = readableState(database, chatId, record);
   const sources = bubbleSources(database, chatId, record) ?? findTemplate(database, directory).sources;
   const time = Math.max(Number(record.lastUpdatedAt) || 0, session.updatedAt || Date.now());
   record.originalFileStates ??= {};
@@ -97,7 +99,9 @@ function appendToChat(database, { chatId, directory, session, exchanges, fileCha
     ...appended.turns,
     ...appended.recentUserMessages,
   ]));
-  record.fullConversationHeadersOnly = [...record.fullConversationHeadersOnly, ...appended.headers];
+  const headers = conversationHeaders(database, chatId, record);
+  if (!headers) throw new RefusedWrite("The desktop chat has no message list in the tested format.");
+  writeConversationHeaders(database, chatId, record, [...headers, ...appended.headers]);
   stampUpdated(record, time);
   record.status = "completed";
   writeValue(database, recordKey(chatId), JSON.stringify(record));
@@ -372,9 +376,9 @@ function workspaceIdOf(directory) {
   }
 }
 
-function readableState(record) {
+function readableState(database, chatId, record) {
   if (record._v !== RECORD_VERSION) throw new RefusedWrite(`The desktop chat has record version ${record._v}, expected ${RECORD_VERSION}.`);
-  if (!Array.isArray(record.fullConversationHeadersOnly)) throw new RefusedWrite("The desktop chat has no message list in the tested format.");
+  if (!conversationHeaders(database, chatId, record)) throw new RefusedWrite("The desktop chat has no message list in the tested format.");
   try {
     return decodeState(record.conversationState);
   } catch (cause) {
@@ -383,7 +387,7 @@ function readableState(record) {
 }
 
 function bubbleSources(database, chatId, record) {
-  const headers = [...record.fullConversationHeadersOnly].reverse();
+  const headers = [...(conversationHeaders(database, chatId, record) ?? [])].reverse();
   const user = latestBubble(database, chatId, headers, (header) =>
     header.type === USER_BUBBLE && !header.grouping?.isSimulatedMsg, isTypedUserMessage);
   const assistant = user && latestBubble(database, chatId, headers, (header) =>
@@ -408,7 +412,7 @@ function findTemplate(database, directory) {
   ).all(workspaceId, TEMPLATE_CANDIDATES);
   for (const candidate of candidates) {
     const record = readRecord(database, candidate.composerId);
-    if (record?._v !== RECORD_VERSION || !Array.isArray(record.fullConversationHeadersOnly)) continue;
+    if (record?._v !== RECORD_VERSION || !conversationHeaders(database, candidate.composerId, record)) continue;
     const systemPrompt = systemPromptOf(database, record);
     const sources = systemPrompt && bubbleSources(database, candidate.composerId, record);
     if (sources) return { record, headerValue: parseJson(candidate.value) ?? {}, systemPrompt, sources };
@@ -448,11 +452,15 @@ function rootPrompt(database, role, content) {
 }
 
 function cloneBubble(source, { bubbleId, text, time }) {
-  return { ...structuredClone(source), bubbleId, text, ...timestamps(time), conversationState: "~" };
+  const bubble = { ...structuredClone(source), bubbleId, text, ...timestamps(time), conversationState: "~" };
+  delete bubble.serverBubbleId;
+  return bubble;
 }
 
 function cloneHeader(source, bubbleId, time) {
-  return { ...source, bubbleId, ...timestamps(time) };
+  const header = { ...source, bubbleId, ...timestamps(time) };
+  delete header.serverBubbleId;
+  return header;
 }
 
 function timestamps(time) {

@@ -5,6 +5,18 @@ import { clientPage, page } from "../src/page.js";
 
 const publicDirectory = new URL("../public/", import.meta.url);
 
+test("client page uses Send to PC as the sign that the PC chat is behind", () => {
+  const html = clientPage();
+  assert.doesNotMatch(html, /This conversation is saved here\. Use Send to PC/);
+  assert.doesNotMatch(html, /Accepted changes are saved here/);
+  assert.match(html, /was not added to the desktop chat/);
+  assert.match(html, /On phone/);
+  assert.match(html, /Send to PC/);
+  assert.match(html, /send-to-pc-note\.ok/);
+  assert.match(html, /addEventListener\("ping"/);
+  assert.match(html, /connectEvents/);
+});
+
 test("client page links the installable manifest", () => {
   const html = clientPage();
   assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest\?v=2">/);
