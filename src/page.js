@@ -484,7 +484,7 @@ export function clientPage() {
       color: #ececec;
       font-weight: 600;
     }
-    .work-step .kind, .work-step .status, .work-group .status, .work-child .kind, .work-child .status {
+    .work-step .status, .work-group .status, .work-child .status {
       color: #9a9a9a;
       font-size: 0.8rem;
     }
@@ -1580,7 +1580,7 @@ function browserClient() {
     return `<div class="work-group">
       <button type="button" data-expand-step="${esc(group.id)}">
         <span class="${running.trim()}">${esc(group.title)}</span>
-        ${statusHtml(group.status, group.kind)}
+        ${statusHtml(group.status)}
       </button>
       ${kids}
     </div>`;
@@ -1595,7 +1595,7 @@ function browserClient() {
     const canOpen = Boolean(detail);
     const body = open && detail ? `<pre>${esc(detail)}</pre>` : "";
     const shimmer = step.status === "running" || step.status === "waiting" ? "work-shimmer" : "";
-    const title = `<span class="${shimmer}">${esc(step.title)}</span>${statusHtml(step.status, step.kind)}`;
+    const title = `<span class="${shimmer}">${esc(step.title)}</span>${statusHtml(step.status)}`;
     return `<div class="${nested ? "work-child" : "work-step"}">
       ${canOpen ? `<button type="button" data-expand-step="${esc(step.id)}">${title}</button>` : `<div>${title}</div>`}
       ${body}
@@ -1637,13 +1637,13 @@ function browserClient() {
         <span class="work-edit-kind">${esc(ext || step.kind)}</span>
         <span class="work-edit-name">${esc(name)}</span>
         ${counts ? `<span class="work-edit-counts">${counts}</span>` : ""}
-        ${statusHtml(step.status, step.kind)}
+        ${statusHtml(step.status)}
       </button>
       ${lines ? `<div class="work-edit-diff">${lines}</div>` : ""}
     </div>`;
   }
 
-  function statusHtml(status, kind) {
+  function statusHtml(status) {
     if (!status || status === "completed" || status === "running") return "";
     const label = status === "waiting" ? "Waiting" : status === "failed" ? "Failed" : status === "stopped" ? "Stopped" : status === "rejected" ? "Rejected" : status;
     return `<span class="status">${esc(label)}</span>`;

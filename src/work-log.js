@@ -146,11 +146,7 @@ export function groupWorkLog(messages) {
     explore = [];
   };
   const flushTools = () => {
-    if (!tools.length) {
-      grouped.push(...heldThink);
-      heldThink = [];
-      return;
-    }
+    if (!tools.length) return;
     const calls = tools.filter((step) => step.kind !== "think");
     if (calls.length < 2) grouped.push(...tools);
     else grouped.push(toolGroup(tools));
@@ -231,7 +227,7 @@ export function desktopStep(header, bubble) {
   }
   if (toolCase === "shellToolCall") {
     const command = params.command || data.name || "command";
-    const description = commandDescription({ rawInput: params, description: params.commandDescription || params.description });
+    const description = commandDescription({ rawInput: params });
     return {
       bubbleId: header.bubbleId,
       role: "step",
@@ -350,7 +346,7 @@ function toolStep(tool, existing = null) {
   });
   const preview = kind === "edit" || kind === "delete" ? previewFromTool(tool, path, existing) : null;
   const description = kind === "command" ? commandDescription({ ...tool, rawInput: raw }) || existing?.description : "";
-  return {
+  const step = {
     id: String(tool.toolCallId || existing?.id || `tool-${Date.now()}`),
     role: "step",
     kind,
@@ -362,10 +358,14 @@ function toolStep(tool, existing = null) {
     kindLabel: kind === "subagent" ? subagentKind(tool, existing) : undefined,
     activity: kind === "subagent" ? subagentActivity(status, existing?.activity) : undefined,
     ...(description ? { description } : {}),
-    ...(preview?.added ?? existing?.added) != null ? { added: preview?.added ?? existing.added } : {},
-    ...(preview?.removed ?? existing?.removed) != null ? { removed: preview?.removed ?? existing.removed } : {},
-    ...(preview?.lines ?? existing?.lines) ? { lines: preview?.lines ?? existing.lines } : {},
   };
+  const added = preview?.added ?? existing?.added;
+  const removed = preview?.removed ?? existing?.removed;
+  const lines = preview?.lines ?? existing?.lines;
+  if (added != null) step.added = added;
+  if (removed != null) step.removed = removed;
+  if (lines) step.lines = lines;
+  return step;
 }
 
 export function attachEditPreview(step, before, after) {
@@ -423,7 +423,8 @@ function stepKind(tool, existing) {
   if (tool.kind === "think") return "think";
   if (tool.kind === "read") return "read";
   if (tool.kind === "search") return "search";
-  if (tool.kind === "execute" || commandKey(tool)) return commandKey(tool)?.kind === "mcp" ? "mcp" : "command";
+  const described = commandKey(tool);
+  if (tool.kind === "execute" || described) return described?.kind === "mcp" ? "mcp" : "command";
   if (/^mcp\b/i.test(name) || /get_mcp_tools/i.test(name)) return "mcp";
   if (isDeletion(tool)) return "delete";
   if (tool.kind === "edit" || isFileMutation(tool)) return "edit";
@@ -590,7 +591,7 @@ function subagentKind(tool, existing) {
   return subagentKindLabel(raw.subagentType || raw.kind || raw.name || existing?.kindLabel);
 }
 
-export function subagentKindLabel(value) {
+function subagentKindLabel(value) {
   const raw = String(value || "").trim();
   if (!raw) return "Explorer";
   const key = raw.replace(/[\s_-]/g, "").toLowerCase();
@@ -622,7 +623,7 @@ function commandTitle(tool, verb) {
   const raw = commandRaw(tool);
   const titled = String(tool?.title || "");
   const titleCommand = /^(Ran|Running|Waiting|Rejected|Stopped|Failed)\s/.test(titled) ? "" : titled;
-  const command = String(raw.command || titleCommand || tool?.label || "command").replace(/\s+/g, " ").trim();
+  const command = String(raw.command || titleCommand || "command").replace(/\s+/g, " ").trim();
   const short = command.length <= 48 ? command : `${command.slice(0, 45)}…`;
   return `${verb} ${short}`;
 }

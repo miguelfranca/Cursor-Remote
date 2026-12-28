@@ -169,19 +169,19 @@ function readChatMessages(database, chatId) {
 }
 
 function fillSubagentActivity(database, bubble, step) {
-  if (step.status !== "running" && step.status !== "waiting") {
-    step.activity = subagentActivity(step.status);
-    return;
+  let current;
+  if (step.status === "running" || step.status === "waiting") {
+    const additional = parseJson(bubble?.toolFormerData?.additionalData) || bubble?.toolFormerData?.additionalData || {};
+    const child = typeof additional.subagentComposerId === "string" ? readChat(database, additional.subagentComposerId) : null;
+    const last = [...(child?.messages || [])].reverse().find((message) =>
+      message.role === "step"
+      && message.kind !== "think"
+      && message.title
+      && message.title !== "update_current_step",
+    );
+    current = last?.activity || last?.title;
   }
-  const additional = parseJson(bubble?.toolFormerData?.additionalData) || bubble?.toolFormerData?.additionalData || {};
-  const child = typeof additional.subagentComposerId === "string" ? readChat(database, additional.subagentComposerId) : null;
-  const last = [...(child?.messages || [])].reverse().find((message) =>
-    message.role === "step"
-    && message.kind !== "think"
-    && message.title
-    && message.title !== "update_current_step",
-  );
-  step.activity = subagentActivity(step.status, last?.activity || last?.title);
+  step.activity = subagentActivity(step.status, current);
 }
 
 function fillEditPreview(database, header, result, step) {
